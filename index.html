@@ -7,14 +7,30 @@
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font-family: system-ui, sans-serif; background:#1e1b2e; color:#fff; overflow:hidden; touch-action:none; }
-  #join { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:20px; text-align:center; }
+  #join { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:12px; padding:22px 16px 30px; text-align:center; overflow-y:auto; touch-action:pan-y; }
   #join h1 { margin:0; font-size:30px; }
   #join p { margin:0; opacity:.75; max-width:340px; }
   input { width:min(320px,90vw); padding:14px; font-size:18px; border-radius:14px; border:2px solid #a78bfa; background:#2a2545; color:#fff; text-align:center; }
   #codeInput { text-transform:uppercase; letter-spacing:4px; font-weight:700; }
   button { width:min(320px,90vw); padding:14px; font-size:18px; font-weight:700; border:0; border-radius:14px; background:#8b5cf6; color:#fff; cursor:pointer; }
   button.secondary { background:#3b3560; }
+  button:disabled { opacity:.45; cursor:default; }
   #error { color:#fda4af; min-height:22px; font-weight:600; }
+  #lobby { width:min(420px,94vw); display:flex; flex-direction:column; gap:8px; }
+  #lobby h2 { margin:6px 0 0; font-size:20px; }
+  #searchInput { width:100%; padding:11px 14px; font-size:16px; text-align:left; }
+  #roomList { display:flex; flex-direction:column; gap:8px; max-height:min(300px,38vh); overflow-y:auto; touch-action:pan-y; padding-right:2px; }
+  .roomRow { display:flex; align-items:center; gap:10px; background:#2a2545; border:2px solid rgba(167,139,250,.45); border-radius:14px; padding:10px 12px; text-align:left; }
+  .roomInfo { flex:1; min-width:0; }
+  .roomCreator { font-weight:800; font-size:17px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .roomMeta { opacity:.75; font-size:14px; margin-top:2px; }
+  .roomJoin { width:auto; padding:10px 16px; font-size:16px; flex:none; }
+  #lobbyEmpty { opacity:.75; padding:14px 8px; background:rgba(42,37,69,.6); border-radius:14px; }
+  #publicRow { display:flex; align-items:center; gap:10px; width:min(420px,94vw); background:#2a2545;
+               border:2px solid rgba(167,139,250,.45); border-radius:14px; padding:11px 14px;
+               text-align:left; cursor:pointer; font-size:16px; }
+  #publicRow input { width:24px; height:24px; flex:none; accent-color:#8b5cf6; margin:0; }
+  #publicHint { opacity:.7; font-size:14px; margin-top:2px; }
   #game { position:fixed; inset:0; display:none; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
   #hud { position:absolute; top:0; left:0; right:0; display:flex; justify-content:space-between; align-items:flex-start; padding:10px; pointer-events:none; gap:8px; }
@@ -57,7 +73,20 @@
   <h1>🐱 Онлайн-арена</h1>
   <p>До 5 игроков в реальном времени. Левый джойстик — движение, правый — прицел и стрельба.</p>
   <input id="nameInput" maxlength="16" placeholder="Твоё имя">
+  <label id="publicRow">
+    <input type="checkbox" id="publicCheck" checked>
+    <span>
+      <span id="publicLabel">Свободная комната — видна в списке</span>
+      <div id="publicHint">Сними галочку — будет личная, только по коду</div>
+    </span>
+  </label>
   <button id="createBtn">Создать комнату</button>
+  <div id="lobby">
+    <h2>🚪 Открытые комнаты</h2>
+    <input id="searchInput" placeholder="🔎 Поиск по коду или нику создателя" autocomplete="off">
+    <div id="roomList"></div>
+    <div id="lobbyEmpty">Подключаюсь к списку комнат…</div>
+  </div>
   <input id="codeInput" maxlength="5" placeholder="КОД КОМНАТЫ">
   <button id="joinBtn" class="secondary">Войти по коду</button>
   <div id="error"></div>
@@ -95,6 +124,9 @@
 const $ = id => document.getElementById(id);
 const ARENA = { w: 960, h: 640 };
 let ws = null, myId = null, roomCode = '';
+let lobbyRoomsList = []; // комнаты из лобби, как прислал сервер
+let pendingAction = null; // create/join, ждущий открытия соединения
+let reconnectTimer = null;
 let latest = { players: [], bullets: [] };
 const shown = new Map(); // id -> {x,y} сглаженные позиции для интерполяции
 const input = { mx: 0, my: 0, aim: 0, firing: false };
@@ -111,16 +143,29 @@ function wsUrl() {
 function connect(action) {
   const name = $('nameInput').value.trim() || 'Котик';
   localStorage.setItem('arenaName', name);
+  const payload = action === 'create'
+    ? { type: 'create', name, public: $('publicCheck').checked }
+    : { type: 'join', name, code: $('codeInput').value.trim().toUpperCase() };
+  if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(payload)); return; }
+  pendingAction = payload;
   $('error').textContent = 'Подключаюсь… (бесплатный сервер может просыпаться до минуты)';
+  ensureSocket();
+}
+// Одно соединение на всё: сначала лобби со списком комнат, потом сама игра.
+function ensureSocket() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   ws = new WebSocket(wsUrl());
-  ws.onopen = () => ws.send(JSON.stringify(action === 'create'
-    ? { type: 'create', name }
-    : { type: 'join', name, code: $('codeInput').value.trim().toUpperCase() }));
+  ws.onopen = () => {
+    if (pendingAction) { ws.send(JSON.stringify(pendingAction)); pendingAction = null; }
+    else ws.send(JSON.stringify({ type: 'lobby' }));
+  };
   ws.onmessage = ev => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.type === 'error') { $('error').textContent = msg.message; ws.close(); }
+    if (msg.type === 'lobby') { lobbyRoomsList = msg.rooms || []; renderLobby(); }
+    if (msg.type === 'error') $('error').textContent = msg.message; // соединение не рвём: можно выбрать другую комнату
     if (msg.type === 'joined') {
       myId = msg.id; roomCode = msg.code;
+      $('error').textContent = '';
       $('roomCode').textContent = roomCode;
       history.replaceState(null, '', '?room=' + roomCode);
       $('join').style.display = 'none';
@@ -131,13 +176,73 @@ function connect(action) {
     if (msg.type === 'state') { latest = msg; renderPlayersList(); }
     if (msg.type === 'chat') addChatMessage(msg);
   };
-  ws.onclose = () => { if (!myId) $('error').textContent = 'Не удалось подключиться. Попробуй ещё раз.'; };
+  ws.onclose = () => {
+    if (myId) return; // в игре обрыв не лечим переподключением лобби
+    if (!pendingAction) $('lobbyEmpty').textContent = 'Соединение потеряно, переподключаюсь…';
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(ensureSocket, 2000);
+  };
 }
 $('createBtn').onclick = () => connect('create');
 $('joinBtn').onclick = () => {
   if ($('codeInput').value.trim().length !== 5) { $('error').textContent = 'Код комнаты — 5 символов.'; return; }
   connect('join');
 };
+
+// --- лобби: список свободных комнат с поиском ---
+function roomMatches(room, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  return room.code.toLowerCase().includes(q) || room.creator.toLowerCase().includes(q);
+}
+function renderLobby() {
+  const list = $('roomList');
+  const query = $('searchInput').value;
+  const visible = lobbyRoomsList.filter(room => roomMatches(room, query));
+  list.textContent = '';
+  for (const room of visible) {
+    const row = document.createElement('div');
+    row.className = 'roomRow';
+    const info = document.createElement('div');
+    info.className = 'roomInfo';
+    const creator = document.createElement('div');
+    creator.className = 'roomCreator';
+    creator.style.color = room.creatorColor || '#fff';
+    creator.textContent = '🐱 ' + room.creator; // textContent — ник без XSS
+    const meta = document.createElement('div');
+    meta.className = 'roomMeta';
+    meta.textContent = `Комната ${room.code} · ${room.players}/${room.maxPlayers} игроков`;
+    info.append(creator, meta);
+    const btn = document.createElement('button');
+    btn.className = 'roomJoin';
+    btn.textContent = room.full ? 'Полная' : 'Войти';
+    btn.disabled = !!room.full;
+    btn.onclick = () => { $('codeInput').value = room.code; connect('join'); };
+    row.append(info, btn);
+    list.appendChild(row);
+  }
+  const empty = $('lobbyEmpty');
+  if (lobbyRoomsList.length === 0) {
+    empty.textContent = 'Пока нет комнат — создай первую!';
+    empty.style.display = 'block';
+  } else if (visible.length === 0) {
+    empty.textContent = 'Ничего не нашлось. Попробуй другой код или ник.';
+    empty.style.display = 'block';
+  } else {
+    empty.style.display = 'none';
+  }
+}
+$('searchInput').addEventListener('input', renderLobby);
+$('publicCheck').addEventListener('change', () => {
+  const free = $('publicCheck').checked;
+  $('publicLabel').textContent = free
+    ? 'Свободная комната — видна в списке'
+    : 'Личная комната — только по коду';
+  $('publicHint').textContent = free
+    ? 'Сними галочку — будет личная, только по коду'
+    : 'В списке её не будет, войти смогут только по коду или ссылке';
+});
+ensureSocket(); // подключаемся к лобби сразу при открытии страницы
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); btn.textContent = 'Скопировано ✓'; }
   catch { btn.textContent = text; }
@@ -296,10 +401,20 @@ const viewOffsetX = () => (innerWidth - ARENA.w * viewScale()) / 2;
 const viewOffsetY = () => (innerHeight - ARENA.h * viewScale()) / 2;
 
 function renderPlayersList() {
-  $('players').innerHTML = latest.players
-    .slice().sort((a, b) => b.kills - a.kills)
-    .map(p => `<div><span style="color:${p.color}">●</span> ${p.name}${p.id === myId ? ' (ты)' : ''} — ☠ ${p.kills}</div>`)
-    .join('') + `<div style="opacity:.6">${latest.players.length}/5 игроков</div>`;
+  const box = $('players');
+  box.textContent = '';
+  for (const p of latest.players.slice().sort((a, b) => b.kills - a.kills)) {
+    const row = document.createElement('div');
+    const dot = document.createElement('span');
+    dot.style.color = p.color;
+    dot.textContent = '● ';
+    row.append(dot, document.createTextNode(`${p.name}${p.id === myId ? ' (ты)' : ''} — ☠ ${p.kills}`));
+    box.appendChild(row);
+  }
+  const count = document.createElement('div');
+  count.style.opacity = '.6';
+  count.textContent = `${latest.players.length}/5 игроков`;
+  box.appendChild(count);
 }
 
 function draw() {

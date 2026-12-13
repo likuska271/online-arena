@@ -47,6 +47,33 @@ function broadcastChat(room, obj) {
   }
 }
 
+// --- Лобби: список открытых комнат для тех, кто ещё не в игре ---
+function lobbyRooms() {
+  return [...rooms.values()]
+    .filter(room => room.players.size > 0 && room.isPublic) // приватные в список не попадают
+    .map(room => {
+      // создатель — первый вошедший; если он вышел, следующий по старшинству
+      const creator = room.players.values().next().value;
+      return {
+        code: room.code,
+        creator: creator.name,
+        creatorColor: creator.color,
+        players: room.players.size,
+        maxPlayers: MAX_PLAYERS,
+        full: room.players.size >= MAX_PLAYERS,
+      };
+    });
+}
+function sendLobby(ws) {
+  send(ws, { type: 'lobby', rooms: lobbyRooms() });
+}
+function broadcastLobby() {
+  const raw = JSON.stringify({ type: 'lobby', rooms: lobbyRooms() });
+  for (const client of wss.clients) {
+    if (!client.playerId && client.readyState === client.OPEN) client.send(raw);
+  }
+}
+
 // --- HTTP: раздаём клиент, чтобы один сервис обслуживал и страницу, и WebSocket ---
 const indexHtml = fs.readFileSync(path.join(__dirname, 'index.html'));
 const httpServer = http.createServer((req, res) => {
@@ -68,18 +95,25 @@ const wss = new WebSocketServer({ server: httpServer });
 wss.on('connection', (ws) => {
   ws.playerId = null;
   ws.roomCode = null;
+  sendLobby(ws); // сразу показываем список комнат на первой странице
 
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }        // мусор игнорируем
     if (!msg || typeof msg.type !== 'string') return;
 
+    if (msg.type === 'lobby') { // клиент может попросить список ещё раз
+      if (!ws.playerId) sendLobby(ws);
+      return;
+    }
+
     if (msg.type === 'create' || msg.type === 'join') {
       if (ws.playerId) return; // уже в комнате
       let room;
       if (msg.type === 'create') {
         const code = makeCode();
-        room = { code, players: new Map(), bullets: [] };
+        // свободная комната видна в списке; личная (public:false) — только по коду
+        room = { code, players: new Map(), bullets: [], isPublic: msg.public !== false };
         rooms.set(code, room);
       } else {
         const code = String(msg.code || '').trim().toUpperCase();
@@ -102,6 +136,7 @@ wss.on('connection', (ws) => {
       ws.roomCode = room.code;
       send(ws, { type: 'joined', id: player.id, code: room.code, arena: ARENA, maxPlayers: MAX_PLAYERS });
       broadcastChat(room, { type: 'chat', system: true, text: `${player.name} теперь в игре 🐱`, t: Date.now() });
+      broadcastLobby(); // в лобби обновились создатель/число игроков
       return;
     }
 
@@ -144,6 +179,7 @@ wss.on('connection', (ws) => {
         broadcastChat(room, { type: 'chat', system: true, text: `${p.name} больше не в игре`, t: Date.now() });
       }
       if (room.players.size === 0) rooms.delete(room.code); // пустая комната удаляется
+      broadcastLobby(); // комната изменилась или исчезла из списка
     }
     ws.playerId = null; ws.roomCode = null;
   };

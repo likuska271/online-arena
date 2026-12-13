@@ -2,6 +2,8 @@
 // Автоматический тест: поднимает сервер на отдельном порту и проверяет онлайн логику.
 // Запуск: npm test
 const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 const WebSocket = require('ws');
 
 const PORT = 3456;
@@ -15,13 +17,14 @@ function check(name, ok, extra = '') {
 
 function client() {
   const ws = new WebSocket(URL);
-  const c = { ws, joined: null, error: null, state: null, chats: [] };
+  const c = { ws, joined: null, error: null, state: null, chats: [], lobby: null };
   ws.on('message', raw => {
     const msg = JSON.parse(raw);
     if (msg.type === 'joined') c.joined = msg;
     if (msg.type === 'error') c.error = msg.message;
     if (msg.type === 'state') c.state = msg;
     if (msg.type === 'chat') c.chats.push(msg);
+    if (msg.type === 'lobby') c.lobby = msg.rooms;
   });
   c.open = new Promise(r => ws.on('open', r));
   c.send = obj => ws.send(JSON.stringify(obj));
@@ -40,6 +43,11 @@ async function waitFor(fn, timeout = 4000) {
   try {
     await sleep(600);
 
+    // 0) лобби: наблюдатель на первой странице видит пустой список
+    const watcher = client(); await watcher.open;
+    check('лобби: сначала список комнат пуст',
+      await waitFor(() => watcher.lobby) && watcher.lobby.length === 0);
+
     // 1) создание комнаты
     const host = client(); await host.open;
     host.send({ type: 'create', name: 'Хост' });
@@ -47,6 +55,11 @@ async function waitFor(fn, timeout = 4000) {
       await waitFor(() => host.joined) && /^[A-Z2-9]{5}$/.test(host.joined.code),
       host.joined && host.joined.code);
     const code = host.joined.code;
+    check('лобби: комната появилась с ником создателя и 1 игроком',
+      await waitFor(() => watcher.lobby && watcher.lobby.length === 1 &&
+        watcher.lobby[0].code === code && watcher.lobby[0].creator === 'Хост' &&
+        watcher.lobby[0].players === 1 && watcher.lobby[0].full === false),
+      JSON.stringify(watcher.lobby));
 
     // 2) ещё 4 игрока = всего 5
     const guests = [];
@@ -58,6 +71,10 @@ async function waitFor(fn, timeout = 4000) {
     check('5 игроков в комнате',
       await waitFor(() => host.state && host.state.players.length === 5),
       host.state && String(host.state.players.length));
+    check('лобби: полная комната помечена (5/5, full)',
+      await waitFor(() => watcher.lobby && watcher.lobby[0] &&
+        watcher.lobby[0].players === 5 && watcher.lobby[0].full === true),
+      JSON.stringify(watcher.lobby));
 
     // 3) 6-й отклонён
     const sixth = client(); await sixth.open;
@@ -101,6 +118,33 @@ async function waitFor(fn, timeout = 4000) {
     const other = client(); await other.open;
     other.send({ type: 'create', name: 'Чужой' });
     await waitFor(() => other.joined);
+    check('лобби: вторая комната тоже в списке, со своим создателем',
+      await waitFor(() => watcher.lobby && watcher.lobby.length === 2 &&
+        watcher.lobby.some(r => r.code === other.joined.code && r.creator === 'Чужой')),
+      JSON.stringify(watcher.lobby));
+
+    // личная комната: в списке её нет, но вход по коду работает
+    const priv = client(); await priv.open;
+    priv.send({ type: 'create', name: 'Секрет', public: false });
+    await waitFor(() => priv.joined);
+    await sleep(300);
+    check('лобби: личная комната в списке отсутствует',
+      watcher.lobby.length === 2 && !watcher.lobby.some(r => r.code === priv.joined.code),
+      JSON.stringify(watcher.lobby));
+    const privGuest = client(); await privGuest.open;
+    privGuest.send({ type: 'join', name: 'ГостьСекрета', code: priv.joined.code });
+    check('личная комната: вход по коду работает',
+      await waitFor(() => privGuest.joined) && privGuest.joined.code === priv.joined.code);
+    priv.ws.close(); privGuest.ws.close();
+
+    // поиск: проверяем настоящую клиентскую функцию из index.html
+    const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+    const fnSrc = html.match(/function roomMatches[\s\S]*?\n}/)[0];
+    const roomMatches = eval('(' + fnSrc.replace('function roomMatches', 'function') + ')');
+    const sample = { code: 'AB3CD', creator: 'Анжелика' };
+    check('поиск: по коду и нику, без учёта регистра',
+      roomMatches(sample, 'ab3') && roomMatches(sample, 'АНЖЕ') &&
+      roomMatches(sample, '') && !roomMatches(sample, 'xyz'));
     host.send({ type: 'chat', text: 'Привет, котики!' });
     const gotChat = await waitFor(() =>
       guests[0].chats.some(m => !m.system && m.text === 'Привет, котики!'));
@@ -142,7 +186,27 @@ async function waitFor(fn, timeout = 4000) {
     check('чат: есть системное сообщение о выходе игрока',
       await waitFor(() => host.chats.some(m => m.system && /больше не в игре/.test(m.text))));
 
-    for (const c of [host, other, ...guests]) { try { c.ws.close(); } catch {} }
+    // 12) вход из списка: наблюдатель жмёт «Войти» (тот же join по коду комнаты)
+    watcher.send({ type: 'join', name: 'Наблюдатель', code });
+    check('лобби: вход в комнату из списка работает',
+      await waitFor(() => watcher.joined) && watcher.joined.code === code);
+    watcher.ws.close();
+    await waitFor(() => host.state.players.length === 4);
+
+    // 13) создатель вышел — в списке следующий по старшинству; все вышли — комната исчезла
+    const watcher2 = client(); await watcher2.open;
+    await waitFor(() => watcher2.lobby && watcher2.lobby.some(r => r.code === code));
+    host.ws.close();
+    check('лобби: создатель вышел — показан следующий игрок',
+      await waitFor(() => {
+        const r = watcher2.lobby.find(r => r.code === code);
+        return r && r.creator === 'Гость1' && r.players === 3;
+      }), JSON.stringify(watcher2.lobby));
+    for (const c of [other, ...guests]) { try { c.ws.close(); } catch {} }
+    check('лобби: после выхода всех список пуст',
+      await waitFor(() => watcher2.lobby && watcher2.lobby.length === 0),
+      JSON.stringify(watcher2.lobby));
+    watcher2.ws.close();
   } finally {
     server.kill();
   }
