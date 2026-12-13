@@ -48,9 +48,9 @@ function normalizeAngle(rad) {
 function isUpsideDownOnBack(rad) {
   return Math.abs(normalizeAngle(rad)) > Math.PI * 0.62;
 }
-function sanitizeName(raw) {
+function sanitizeName(raw, lang) {
   const name = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
-  return name || 'Дракончик';
+  return name || (lang === 'en' ? 'Dragon' : 'Дракончик');
 }
 function sanitizeSkin(raw) {
   const skin = SKIN_ALIASES[raw] || raw;
@@ -221,22 +221,25 @@ function addScore(p, pts) {
   if (p.score > p.recordScore) p.recordScore = p.score;
 }
 
-function pushEvent(room, kind, p, x, y, text) {
-  room.events.push({ kind, playerId: p.id, x: r1(x), y: r1(y), text });
+// code+params — главный путь: клиент сам собирает надпись на своём языке,
+// поэтому в EN кириллица невозможна даже если text/textEn рассинхронятся.
+// text/textEn оставлены для старых клиентов.
+function pushEvent(room, kind, p, x, y, text, textEn, code, params) {
+  room.events.push({ kind, code: code || kind, params: params || {}, playerId: p.id, x: r1(x), y: r1(y), text, textEn: textEn || text });
 }
 
-function systemChat(room, text) {
-  const msg = { type: 'chat', name: 'Система', text, time: Date.now(), system: true };
+function systemChat(room, text, textEn) {
+  const msg = { type: 'chat', name: 'Система', nameEn: 'System', text, textEn: textEn || text, time: Date.now(), system: true };
   for (const p of room.players.values()) send(p.ws, msg);
 }
 
-function killPlayer(room, p, text) {
+function killPlayer(room, p, text, textEn, code) {
   if (!p.alive) return;
   p.alive = false;
   p.hp = 0;
   p.combo = 1;
   p.lives = Math.max(0, p.lives - 1);
-  pushEvent(room, 'death', p, p.x, p.y, text);
+  pushEvent(room, 'death', p, p.x, p.y, text, textEn, code || 'death');
   if (p.lives > 0) {
     p.respawnAt = Date.now() + RESPAWN_MS;
   } else {
@@ -247,14 +250,14 @@ function killPlayer(room, p, text) {
     [...room.players.values()].every((pl) => pl.spectator);
   if (allSpectators && !room.gameOver) {
     room.gameOver = true;
-    systemChat(room, '🏁 Игра окончена! Все драконы стали зрителями. Нажмите «Новая игра».');
+    systemChat(room, '🏁 Игра окончена! Все драконы стали зрителями. Нажмите «Новая игра».', '🏁 Game over! All dragons are spectating. Press “New game”.');
   }
 }
 
 function damage(room, p, amount) {
   p.hp = Math.max(0, p.hp - amount);
   p.flashTimer = 0.4;
-  if (p.hp <= 0) killPlayer(room, p, '💀 HP закончилось!');
+  if (p.hp <= 0) killPlayer(room, p, '💀 HP закончилось!', '💀 Out of HP!', 'hpOut');
 }
 
 function respawnPlayer(room, p) {
@@ -266,7 +269,7 @@ function respawnPlayer(room, p) {
   p.respawnAt = 0;
   p.combo = 1;
   p.maxAlt = 0; // максимум высоты текущей жизни — с нуля
-  pushEvent(room, 'respawn', p, p.x, p.y, '🐉 Снова в небе!');
+  pushEvent(room, 'respawn', p, p.x, p.y, '🐉 Снова в небе!', '🐉 Back in the sky!', 'respawn');
 }
 
 // Бонус чистого выхода из сальто (awardPendingTricks из исходника)
@@ -285,7 +288,7 @@ function awardPendingTricks(room, p) {
   const recoveryAngle = Math.abs(safeAngle) < 0.75 ? safeAngle : -0.15;
   p.vx = Math.cos(recoveryAngle) * boostedSpd;
   p.vy = Math.sin(recoveryAngle) * boostedSpd;
-  pushEvent(room, 'flip', p, p.x, p.y - 44, `✨ ЧИСТЫЙ ВЫХОД! +${landingBonus}`);
+  pushEvent(room, 'flip', p, p.x, p.y - 44, `✨ ЧИСТЫЙ ВЫХОД! +${landingBonus}`, `✨ CLEAN EXIT! +${landingBonus}`, 'cleanExit', { bonus: landingBonus });
 }
 
 // Физика одного дракона — построчный перенос updatePhysics из исходника
@@ -293,7 +296,7 @@ function updatePlayer(room, p, dt) {
   const keys = p.input;
   const hpDrainRate = keys.tuck ? 2.45 : 1.75;
   p.hp = Math.max(0, p.hp - hpDrainRate * dt);
-  if (p.hp <= 0) { killPlayer(room, p, '💀 HP закончилось!'); return; }
+  if (p.hp <= 0) { killPlayer(room, p, '💀 HP закончилось!', '💀 Out of HP!', 'hpOut'); return; }
 
   if (p.skimCooldown > 0) p.skimCooldown -= dt;
   if (p.groundHitCooldown > 0) p.groundHitCooldown -= dt;
@@ -325,14 +328,14 @@ function updatePlayer(room, p, dt) {
       p.pendingBackflips++;
       const flipPts = Math.round(320 * p.combo);
       addScore(p, flipPts);
-      pushEvent(room, 'flip', p, p.x, p.y - 36, `🔄 САЛЬТО НАЗАД! +${flipPts}`);
+      pushEvent(room, 'flip', p, p.x, p.y - 36, `🔄 САЛЬТО НАЗАД! +${flipPts}`, `🔄 BACKFLIP! +${flipPts}`, 'backflip', { bonus: flipPts });
     }
     while (p.airSpinAccum >= fullTurn) {
       p.airSpinAccum -= fullTurn;
       p.pendingFrontflips++;
       const flipPts = Math.round(280 * p.combo);
       addScore(p, flipPts);
-      pushEvent(room, 'flip', p, p.x, p.y - 36, `🔃 САЛЬТО ВПЕРЁД! +${flipPts}`);
+      pushEvent(room, 'flip', p, p.x, p.y - 36, `🔃 САЛЬТО ВПЕРЁД! +${flipPts}`, `🔃 FRONT FLIP! +${flipPts}`, 'frontflip', { bonus: flipPts });
     }
     const normAirAngle = Math.abs(normalizeAngle(p.angle));
     if ((p.pendingBackflips > 0 || p.pendingFrontflips > 0) &&
@@ -408,7 +411,7 @@ function updatePlayer(room, p, dt) {
       p.passedMarkers.add(marker);
       const bonus = marker * 2;
       addScore(p, bonus);
-      pushEvent(room, 'marker', p, p.x + 40, p.y - 50, `🌟 Высота ${marker} м! +${bonus}`);
+      pushEvent(room, 'marker', p, p.x + 40, p.y - 50, `🌟 Высота ${marker} м! +${bonus}`, `🌟 Altitude ${marker} m! +${bonus}`, 'altitude', { marker, bonus });
     }
   }
 
@@ -440,7 +443,9 @@ function updatePlayer(room, p, dt) {
         p.vy = Math.sin(launchAngle) * boostedSpd;
         p.angle = launchAngle;
         pushEvent(room, 'skim', p, p.x, p.y - 35,
-          `ИДЕАЛЬНО (${precision}%)! +${bonusPts} (x${p.combo})`);
+          `ИДЕАЛЬНО (${precision}%)! +${bonusPts} (x${p.combo})`,
+          `PERFECT (${precision}%)! +${bonusPts} (x${p.combo})`,
+          'perfectSkim', { precision, bonus: bonusPts, combo: p.combo });
       }
     }
   } else {
@@ -450,7 +455,7 @@ function updatePlayer(room, p, dt) {
   if (p.y >= GROUND_Y - 12) {
     p.y = GROUND_Y - 12;
     if (upsideDown) {
-      killPlayer(room, p, '💀 УПАЛ НА СПИНУ!');
+      killPlayer(room, p, '💀 УПАЛ НА СПИНУ!', '💀 LANDED ON YOUR BACK!', 'landedBack');
       return;
     }
     const impactAngleDeg = normAngle * 180 / Math.PI;
@@ -461,7 +466,7 @@ function updatePlayer(room, p, dt) {
       p.angle = -0.18;
       if (p.groundHitCooldown <= 0) {
         p.groundHitCooldown = 0.65;
-        pushEvent(room, 'ground', p, p.x, p.y - 42, 'Жёсткая посадка! -20 HP');
+        pushEvent(room, 'ground', p, p.x, p.y - 42, 'Жёсткая посадка! -20 HP', 'Rough landing! -20 HP', 'roughLanding', { hp: 20 });
         damage(room, p, 20);
         if (!p.alive) return;
       }
@@ -475,7 +480,9 @@ function updatePlayer(room, p, dt) {
         addScore(p, bonusPts);
         p.vx = Math.min(p.vx * 1.15 + 90, 1400);
         pushEvent(room, 'skim', p, p.x, p.y - 35,
-          `Скольжение! +${bonusPts} (x${p.combo})`);
+          `Скольжение! +${bonusPts} (x${p.combo})`,
+          `Skimming! +${bonusPts} (x${p.combo})`,
+          'skim', { bonus: bonusPts, combo: p.combo });
       }
     }
   }
@@ -494,7 +501,9 @@ function updatePlayer(room, p, dt) {
       addScore(p, pts);
       p.vx = Math.min(p.vx + (m.prime ? 115 : 65), 1450);
       pushEvent(room, 'meat', p, m.x, m.y - 20,
-        actualHealed > 0 ? `🍖 +${actualHealed} HP  +${pts}` : `🍖 +${pts} (HP полно!)`);
+        actualHealed > 0 ? `🍖 +${actualHealed} HP  +${pts}` : `🍖 +${pts} (HP полно!)`,
+        actualHealed > 0 ? `🍖 +${actualHealed} HP  +${pts}` : `🍖 +${pts} (HP full!)`,
+        actualHealed > 0 ? 'meatHeal' : 'meatFull', { healed: actualHealed, bonus: pts });
     }
   }
 
@@ -511,7 +520,7 @@ function updatePlayer(room, p, dt) {
       p.vx = Math.cos(r.angle) * newSpd;
       p.vy = Math.sin(r.angle) * newSpd;
       p.angle = r.angle;
-      pushEvent(room, 'ring', p, r.x, r.y - 30, `🌀 Поток! +${bonus}`);
+      pushEvent(room, 'ring', p, r.x, r.y - 30, `🌀 Поток! +${bonus}`, `🌀 Wind stream! +${bonus}`, 'wind', { bonus });
     }
   }
 
@@ -524,7 +533,7 @@ function updatePlayer(room, p, dt) {
       p.combo = 1;
       p.vx *= 0.55;
       p.vy = Math.max(p.vy, 160);
-      pushEvent(room, 'bomb', p, b.x, b.y - 25, '💣 БАБАХ! -30 HP');
+      pushEvent(room, 'bomb', p, b.x, b.y - 25, '💣 БАБАХ! -30 HP', '💣 BOOM! -30 HP', 'bomb', { hp: 30 });
       damage(room, p, 30);
       if (!p.alive) return;
     }
@@ -534,38 +543,45 @@ function updatePlayer(room, p, dt) {
   for (const t of room.trees) {
     if (Math.abs(t.x - p.x) > 200) continue;
     if (t.hitBy.has(p.id)) continue;
-    const crownCenterY = GROUND_Y - t.totalHeight + t.canopyRadiusY * 0.75;
-    const crownTopY = GROUND_Y - t.totalHeight;
-    const dxCrown = (p.x - t.x) / (t.canopyRadiusX + 12);
-    const dyCrown = (p.y - crownCenterY) / (t.canopyRadiusY + 10);
+    // Хитбокс = видимая крона из drawTrees клиента: эллипс с центром
+    // -trunkHeight - canopyRadiusY*0.55 и радиусами canopyRadiusX/Y.
+    // Раньше центр был выше, а радиусы +12/+10: хитбокс торчал на ~15 px
+    // над листвой, и пролёт НАД кроной засчитывался ударом.
+    const crownCenterY = GROUND_Y - t.trunkHeight - t.canopyRadiusY * 0.55;
+    const crownTopY = crownCenterY - t.canopyRadiusY;
+    const dxCrown = (p.x - t.x) / t.canopyRadiusX;
+    const dyCrown = (p.y - crownCenterY) / t.canopyRadiusY;
     const hitCrown = (dxCrown * dxCrown + dyCrown * dyCrown) <= 1.0;
-    const hitTrunk = Math.abs(p.x - t.x) < (t.trunkWidth * 0.5 + 14) &&
-      p.y + 10 > GROUND_Y - t.trunkHeight;
+    // Ствол по видимой ширине (клиент рисует ±trunkWidth*0.58), +4 на тело
+    const hitTrunk = Math.abs(p.x - t.x) < (t.trunkWidth * 0.58 + 4) &&
+      p.y + 6 > GROUND_Y - t.trunkHeight;
     if (hitCrown || hitTrunk) {
       t.hitBy.add(p.id);
       if (isUpsideDownOnBack(p.angle)) {
-        killPlayer(room, p, '💀 ВРЕЗАЛСЯ НА СПИНЕ!');
+        killPlayer(room, p, '💀 ВРЕЗАЛСЯ НА СПИНЕ!', '💀 CRASHED ON YOUR BACK!', 'crashedBack');
         return;
       }
       // Касание верхней половины кроны сверху/сбоку на уровне — это отскок
       // над деревом, а не удар: без урона, сброса комбо, тряски и звука удара.
       // Клиент на treeclear играет тот же playWindRing, что одиночная версия
       // играет за правильный пролёт/прыжок над кроной.
-      const crownTopContact = hitCrown && !hitTrunk &&
-        p.y < crownCenterY && p.vy > -80;
+      // Без условия на vy: подъём над кроной (vy << 0) раньше попадал в удар
+      const crownTopContact = hitCrown && !hitTrunk && p.y < crownCenterY;
       if (crownTopContact) {
         t.clearedBy.add(p.id);
         const jumpBonus = 100 * p.combo;
         addScore(p, jumpBonus);
         p.vy = -Math.max(Math.abs(p.vy) * 0.85, 260);
         pushEvent(room, 'treeclear', p, t.x, crownTopY - 32,
-          `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`);
+          `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`,
+          `✨ OVER THE TREETOP! +${jumpBonus}`,
+          'treetop', { bonus: jumpBonus });
         continue;
       }
       p.combo = 1;
       p.vx = Math.max(p.vx * 0.58, 220);
       p.vy = Math.min(p.vy, -140);
-      pushEvent(room, 'tree', p, t.x, crownTopY - 22, '🌳 Дерево! -22 HP');
+      pushEvent(room, 'tree', p, t.x, crownTopY - 22, '🌳 Дерево! -22 HP', '🌳 Tree! -22 HP', 'tree', { hp: 22 });
       damage(room, p, 22);
       if (!p.alive) return;
     } else if (!t.clearedBy.has(p.id) && p.x > t.x + t.canopyRadiusX + 14) {
@@ -575,7 +591,9 @@ function updatePlayer(room, p, dt) {
         const jumpBonus = 100 * p.combo;
         addScore(p, jumpBonus);
         pushEvent(room, 'treeclear', p, t.x, crownTopY - 32,
-          `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`);
+          `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`,
+          `✨ OVER THE TREETOP! +${jumpBonus}`,
+          'treetop', { bonus: jumpBonus });
       }
     }
   }
@@ -685,7 +703,7 @@ function leaveRoom(ws, silent) {
   if (room.players.size === 0) {
     rooms.delete(room.code); // пустая комната удаляется вместе с рекордами
   } else if (!silent) {
-    systemChat(room, `👋 ${player.name} вышел из комнаты`);
+    systemChat(room, `👋 ${player.name} вышел из комнаты`, `👋 ${player.name} left the room`);
   }
   broadcastLobby();
 }
@@ -698,7 +716,7 @@ function joinRoom(ws, room, name, skin) {
   ws.room = room;
   ws.player = player;
   send(ws, { type: 'joined', code: room.code, you: player.id, public: room.public });
-  systemChat(room, `🐉 ${player.name} вошёл в комнату`);
+  systemChat(room, `🐉 ${player.name} вошёл в комнату`, `🐉 ${player.name} joined the room`);
   broadcastLobby();
 }
 
@@ -722,7 +740,7 @@ function newGame(room, byPlayer) {
     p.y = -280 - i * 45;
     i++;
   }
-  systemChat(room, `🔄 ${byPlayer.name} начал новую игру! У всех снова 5 жизней.`);
+  systemChat(room, `🔄 ${byPlayer.name} начал новую игру! У всех снова 5 жизней.`, `🔄 ${byPlayer.name} started a new game! Everyone has 5 lives again.`);
 }
 
 // --- HTTP: игра на '/', /health -> ok ---
@@ -738,16 +756,16 @@ const server = http.createServer((req, res) => {
     fs.readFile(indexPath, (err, data) => {
       if (err) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('index.html не найден');
+        res.end('index.html not found / не найден');
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       res.end(req.method === 'HEAD' ? undefined : data);
     });
     return;
   }
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Не найдено');
+  res.end('Not found / Не найдено');
 });
 
 const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 });
@@ -769,22 +787,22 @@ wss.on('connection', (ws) => {
       case 'create': {
         leaveRoom(ws, true);
         const room = createRoom(msg.public !== false);
-        joinRoom(ws, room, sanitizeName(msg.name), sanitizeSkin(msg.skin));
+        joinRoom(ws, room, sanitizeName(msg.name, msg.lang), sanitizeSkin(msg.skin));
         break;
       }
       case 'join': {
         const code = String(msg.code == null ? '' : msg.code).trim().toUpperCase();
         const room = rooms.get(code);
         if (!room) {
-          send(ws, { type: 'error', message: 'Комната не найдена. Проверь код.' });
+          send(ws, { type: 'error', message: 'Комната не найдена. Проверь код.', messageEn: 'Room not found 😢 Check the code.' });
           break;
         }
         if (ws.room !== room && room.players.size >= MAX_PLAYERS) {
-          send(ws, { type: 'error', message: 'Комната полная: уже 5 игроков.' });
+          send(ws, { type: 'error', message: 'Комната полная: уже 5 игроков.', messageEn: 'This room is full 😢' });
           break;
         }
         leaveRoom(ws, true);
-        joinRoom(ws, room, sanitizeName(msg.name), sanitizeSkin(msg.skin));
+        joinRoom(ws, room, sanitizeName(msg.name, msg.lang), sanitizeSkin(msg.skin));
         break;
       }
       case 'input': {
@@ -822,7 +840,34 @@ wss.on('connection', (ws) => {
       }
       case 'testKill': {
         if (ALLOW_TEST_HOOKS && ws.room && ws.player && ws.player.alive) {
-          killPlayer(ws.room, ws.player, '💀 Тестовая смерть');
+          killPlayer(ws.room, ws.player, '💀 Тестовая смерть', '💀 Test death', 'testDeath');
+        }
+        break;
+      }
+      case 'testTree': {
+        // Только для тестов: детерминированное дерево и позиция дракона
+        // относительно видимого верха кроны (over/top/trunk).
+        if (ALLOW_TEST_HOOKS && ws.room && ws.player && ws.player.alive) {
+          const room = ws.room;
+          const p = ws.player;
+          const tree = {
+            id: room.nextObjId++, x: p.x + 600,
+            trunkWidth: 17, trunkHeight: 45,
+            canopyRadiusX: 45, canopyRadiusY: 37,
+            totalHeight: 45 + 37 * 1.45,
+            hitBy: new Set(), clearedBy: new Set()
+          };
+          room.trees = [tree];
+          const crownTopY = GROUND_Y - tree.trunkHeight - tree.canopyRadiusY * 1.55;
+          p.hp = MAX_HP; p.combo = 1; p.angle = 0; p.tuckAmount = 0;
+          p.input = { left: false, right: false, tuck: false };
+          if (msg.mode === 'over') {
+            p.x = tree.x; p.y = crownTopY - 10; p.vx = 500; p.vy = -300;
+          } else if (msg.mode === 'top') {
+            p.x = tree.x; p.y = crownTopY + 5; p.vx = 300; p.vy = 200;
+          } else if (msg.mode === 'trunk') {
+            p.x = tree.x - 30; p.y = -20; p.vx = 500; p.vy = 0;
+          }
         }
         break;
       }

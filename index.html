@@ -319,7 +319,7 @@ const STR = {
   spectatorTitle:'👀 Ты зритель',spectatorText:'Жизни кончились — смотри, как летают остальные, или начни новую игру!',
   gameOverTitle:'🏁 Игра окончена!',gameOverText:'Все дракончики выбыли. Итоги комнаты:',
   inRoom:(c)=>'Ты в комнате '+c+'. Поделись кодом с друзьями! 🐉',
-  flyText:'Полетели! Лови мясо! 🍖',you:'ты'},
+  flyText:'Полетели! Лови мясо! 🍖',you:'ты',collapse:'Свернуть',expand:'Развернуть',skinGroup:'Скин дракона',genericError:'Что-то пошло не так 😢'},
  en:{title:'Sky Dragon — online',badge:'🐉 Online arcade · up to 5 dragons',gameTitle:'Sky Dragon',
   desc:'Fly together in one sky: dive, skim the ground for combos, catch meat and break altitude records!',
   name:'Your nickname',namePh:'For example, Lika',skin:'🎨 Dragon skin',
@@ -343,7 +343,7 @@ const STR = {
   spectatorTitle:'👀 You are spectating',spectatorText:'No lives left — watch the others fly, or start a new game!',
   gameOverTitle:'🏁 Game over!',gameOverText:'All dragons are out. Room results:',
   inRoom:(c)=>'You are in room '+c+'. Share the code with friends! 🐉',
-  flyText:'Off we go! Catch the meat! 🍖',you:'you'}
+  flyText:'Off we go! Catch the meat! 🍖',you:'you',collapse:'Collapse',expand:'Expand',skinGroup:'Dragon skin',genericError:'Something went wrong 😢'}
 };
 const SKIN_NAMES_EN = {fire:'Fire',ice:'Ice',emerald:'Emerald',cosmic:'Cosmic',pink:'Pink',obsidian:'Black & Gold'};
 let lang = 'ru';
@@ -361,11 +361,12 @@ const ERROR_MAP_EN = [
   [/код/i, 'Please check the room code.'],
   [/нельзя|запрещ/i, 'That is not allowed right now.']
 ];
-function translateError(message) {
+function translateError(message, messageEn) {
   const msg = String(message || '');
   if (lang !== 'en') return msg;
+  if (messageEn) return String(messageEn);
   for (const [re, en] of ERROR_MAP_EN) if (re.test(msg)) return en;
-  return msg;
+  return /[А-Яа-яЁё]/.test(msg) ? t('genericError') : msg;
 }
 
 // ================= СКИНЫ (из одиночной игры) =================
@@ -594,8 +595,73 @@ document.addEventListener('contextmenu', e => { if (inRoom) e.preventDefault(); 
 
 const camera = {x:0, y:-260, zoom:0.34};
 let particles = [], floatingTexts = [], shakeTime = 0, shakeIntensity = 0, shakeDuration = 0;
-function addFloatingText(x,y,text,color,scale) {
-  floatingTexts.push({x,y,text:String(text),color:color||'#ffffff',scale:scale||1,vy:-65,life:1.25,maxLife:1.25});
+// Надписи событий собираются на клиенте по коду события (code+params от
+// сервера) — главный путь, в EN кириллица тут невозможна в принципе.
+const EVENT_TEXT = {
+  respawn:      { ru:()=>'🐉 Снова в небе!', en:()=>'🐉 Back in the sky!' },
+  cleanExit:    { ru:p=>'✨ ЧИСТЫЙ ВЫХОД! +'+p.bonus, en:p=>'✨ CLEAN EXIT! +'+p.bonus },
+  backflip:     { ru:p=>'🔄 САЛЬТО НАЗАД! +'+p.bonus, en:p=>'🔄 BACKFLIP! +'+p.bonus },
+  frontflip:    { ru:p=>'🔃 САЛЬТО ВПЕРЁД! +'+p.bonus, en:p=>'🔃 FRONT FLIP! +'+p.bonus },
+  altitude:     { ru:p=>'🌟 Высота '+p.marker+' м! +'+p.bonus, en:p=>'🌟 Altitude '+p.marker+' m! +'+p.bonus },
+  perfectSkim:  { ru:p=>'ИДЕАЛЬНО ('+p.precision+'%)! +'+p.bonus+' (x'+p.combo+')',
+                  en:p=>'PERFECT ('+p.precision+'%)! +'+p.bonus+' (x'+p.combo+')' },
+  skim:         { ru:p=>'Скольжение! +'+p.bonus+' (x'+p.combo+')', en:p=>'Skimming! +'+p.bonus+' (x'+p.combo+')' },
+  roughLanding: { ru:p=>'Жёсткая посадка! -'+p.hp+' HP', en:p=>'Rough landing! -'+p.hp+' HP' },
+  meatHeal:     { ru:p=>'🍖 +'+p.healed+' HP  +'+p.bonus, en:p=>'🍖 +'+p.healed+' HP  +'+p.bonus },
+  meatFull:     { ru:p=>'🍖 +'+p.bonus+' (HP полно!)', en:p=>'🍖 +'+p.bonus+' (HP full!)' },
+  wind:         { ru:p=>'🌀 Поток! +'+p.bonus, en:p=>'🌀 Wind stream! +'+p.bonus },
+  bomb:         { ru:p=>'💣 БАБАХ! -'+p.hp+' HP', en:p=>'💣 BOOM! -'+p.hp+' HP' },
+  treetop:      { ru:p=>'✨ ПРОЛЁТ НАД КРОНОЙ! +'+p.bonus, en:p=>'✨ OVER THE TREETOP! +'+p.bonus },
+  tree:         { ru:p=>'🌳 Дерево! -'+p.hp+' HP', en:p=>'🌳 Tree! -'+p.hp+' HP' },
+  hpOut:        { ru:()=>'💀 HP закончилось!', en:()=>'💀 Out of HP!' },
+  landedBack:   { ru:()=>'💀 УПАЛ НА СПИНУ!', en:()=>'💀 LANDED ON YOUR BACK!' },
+  crashedBack:  { ru:()=>'💀 ВРЕЗАЛСЯ НА СПИНЕ!', en:()=>'💀 CRASHED ON YOUR BACK!' },
+  testDeath:    { ru:()=>'💀 Тестовая смерть', en:()=>'💀 Test death' },
+  death:        { ru:()=>'💀 Дракон упал!', en:()=>'💀 Dragon down!' }
+};
+function eventTexts(ev) {
+  const entry = ev && EVENT_TEXT[ev.code];
+  if (!entry) return null;
+  const p = (ev && ev.params) || {};
+  return { ru: entry.ru(p), en: entry.en(p) };
+}
+// Страховка для старого сервера без code/textEn: перевод по русскому тексту.
+// Нормализуем регистр, ё->е, лишние пробелы и пунктуацию, эмодзи необязательны.
+const POPUP_MAP_EN = [
+  [/идеально\s*\(\s*(\d+)\s*%\s*\)\s*!?\s*\+?\s*(\d+)\s*\(?\s*x\s*(\d+)\s*\)?/, m=>'PERFECT ('+m[1]+'%)! +'+m[2]+' (x'+m[3]+')'],
+  [/скольжение\s*!?\s*\+?\s*(\d+)\s*\(?\s*x\s*(\d+)\s*\)?/, m=>'Skimming! +'+m[1]+' (x'+m[2]+')'],
+  [/пролет\s+над\s+кроной\s*!?\s*\+?\s*(\d+)/, m=>'✨ OVER THE TREETOP! +'+m[1]],
+  [/жесткая\s+посадка\s*!?\s*-?\s*(\d+)\s*hp/, m=>'Rough landing! -'+m[1]+' HP'],
+  [/грубая\s+посадка\s*!?\s*-?\s*(\d+)\s*hp/, m=>'Rough landing! -'+m[1]+' HP'],
+  [/сальто\s+назад\s*!?\s*\+?\s*(\d+)/, m=>'🔄 BACKFLIP! +'+m[1]],
+  [/сальто\s+вперед\s*!?\s*\+?\s*(\d+)/, m=>'🔃 FRONT FLIP! +'+m[1]],
+  [/чистый\s+выход\s*!?\s*\+?\s*(\d+)/, m=>'✨ CLEAN EXIT! +'+m[1]],
+  [/высота\s+(\d+)\s*м\s*!?\s*\+?\s*(\d+)/, m=>'🌟 Altitude '+m[1]+' m! +'+m[2]],
+  [/поток\s*!?\s*\+?\s*(\d+)/, m=>'🌀 Wind stream! +'+m[1]],
+  [/бабах\s*!?\s*-?\s*(\d+)\s*hp/, m=>'💣 BOOM! -'+m[1]+' HP'],
+  [/дерево\s*!?\s*-?\s*(\d+)\s*hp/, m=>'🌳 Tree! -'+m[1]+' HP'],
+  [/\+(\d+)\s*\(\s*hp\s+полно\s*!?\s*\)/, m=>'🍖 +'+m[1]+' (HP full!)'],
+  [/снова\s+в\s+небе/, ()=>'🐉 Back in the sky!'],
+  [/упал\s+на\s+спину/, ()=>'💀 LANDED ON YOUR BACK!'],
+  [/врезался\s+на\s+спине/, ()=>'💀 CRASHED ON YOUR BACK!'],
+  [/hp\s+закончилось/, ()=>'💀 Out of HP!'],
+  [/тестовая\s+смерть/, ()=>'💀 Test death']
+];
+function translatePopupText(text) {
+  const s = String(text || '').toLowerCase().replace(/ё/g, 'е');
+  for (const [re, fn] of POPUP_MAP_EN) { const m = s.match(re); if (m) return fn(m); }
+  return null;
+}
+const hasCyrillic = (s) => /[А-Яа-яЁё]/.test(String(s || ''));
+function addFloatingText(x,y,text,color,scale,textEn) {
+  // textEn с кириллицей не доверяем: переводим сами, а если не узнали —
+  // показываем только бонус/числа, но не русский текст в EN.
+  let en = (textEn && !hasCyrillic(textEn)) ? String(textEn) : translatePopupText(text);
+  if (!en && hasCyrillic(text)) {
+    const bonus = String(text).match(/\+\s*\d+/);
+    en = bonus ? '✨ ' + bonus[0].replace(/\s+/g, '') : '✨';
+  }
+  floatingTexts.push({x,y,text:String(text),textEn:en,color:color||'#ffffff',scale:scale||1,vy:-65,life:1.25,maxLife:1.25});
   if (floatingTexts.length > 24) floatingTexts.shift();
 }
 function spawnParticles(x,y,count,color,speedMin,speedMax,life,size) {
@@ -611,9 +677,10 @@ function triggerShake(intensity,duration){ shakeIntensity=intensity; shakeTime=d
 function normalizeAngle(rad){ let a=(rad+Math.PI)%(Math.PI*2); if(a<0)a+=Math.PI*2; return a-Math.PI; }
 function angleLerp(a,b,f){ return a + normalizeAngle(b-a)*f; }
 function isUpsideDownOnBack(rad){ return Math.abs(normalizeAngle(rad)) > Math.PI*0.62; }
-let toastTimer = 0;
-function showToast(text) {
-  const el = $('toast'); el.textContent = text; el.classList.add('show');
+let toastTimer = 0, toastKey = null;
+function showToast(text, key) {
+  toastKey = key || null;
+  const el = $('toast'); el.textContent = key ? t(key) : text; el.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
@@ -631,7 +698,13 @@ function wsUrl() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return proto + '//' + location.host;
 }
-function setConnStatus(text) { $('connStatus').textContent = text || ''; }
+let connStatusKey = null;
+function setConnStatus(text, key) { connStatusKey = key || null; $('connStatus').textContent = key ? t(key) : (text || ''); }
+let lobbyErrorState = null; // {key} | {raw, rawEn}
+function setLobbyError(state) {
+  lobbyErrorState = state;
+  $('lobbyError').textContent = !state ? '' : (state.key ? t(state.key) : translateError(state.raw, state.rawEn));
+}
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(obj)); return true; }
   return false;
@@ -640,16 +713,16 @@ function connect() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   intentionalClose = false;
   connectStartedAt = performance.now();
-  setConnStatus(t('connecting'));
+  setConnStatus(null,'connecting');
   try { ws = new WebSocket(wsUrl()); } catch (e) { scheduleReconnect(); return; }
   ws.onopen = () => {
     wsOpen = true; reconnectDelay = 1000;
-    setConnStatus(t('connected'));
+    setConnStatus(null,'connected');
     if (pendingAction) { doPendingAction(); }
     else if (inRoom && roomCode) {
       // Переподключение посреди игры: протокол без токена — входим в ту же комнату заново
       pendingAction = {kind:'rejoin', code:roomCode};
-      send({type:'join', code:roomCode, name:myName, skin:currentSkinId});
+      send({type:'join', code:roomCode, name:myName, skin:currentSkinId, lang});
     }
   };
   ws.onmessage = ev => {
@@ -659,8 +732,8 @@ function connect() {
   ws.onclose = () => {
     wsOpen = false;
     if (intentionalClose) return;
-    setConnStatus(performance.now() - connectStartedAt > 4000 ? t('wakingRetry') : t('reconnecting'));
-    if (inRoom) showToast(t('reconnecting'));
+    setConnStatus(null, performance.now() - connectStartedAt > 4000 ? 'wakingRetry' : 'reconnecting');
+    if (inRoom) showToast(null,'reconnecting');
     scheduleReconnect();
   };
   ws.onerror = () => { try { ws.close(); } catch (e) {} };
@@ -672,26 +745,26 @@ function scheduleReconnect() {
 }
 // Если подключение тянется — сервер (Render) просыпается
 setInterval(() => {
-  if (!wsOpen && performance.now() - connectStartedAt > 2500 && !inRoom) setConnStatus(t('waking'));
+  if (!wsOpen && performance.now() - connectStartedAt > 2500 && !inRoom) setConnStatus(null,'waking');
 }, 1000);
 
 function doPendingAction() {
   if (!pendingAction) return;
   if (pendingAction.kind === 'create') {
-    send({type:'create', name:myName, skin:currentSkinId, public:$('publicCheck').checked});
+    send({type:'create', name:myName, skin:currentSkinId, public:$('publicCheck').checked, lang});
   } else {
-    send({type:'join', code:pendingAction.code, name:myName, skin:currentSkinId});
+    send({type:'join', code:pendingAction.code, name:myName, skin:currentSkinId, lang});
   }
 }
 function startAction(action) {
   sound.init(); sound.resume();
   myName = $('nameInput').value.trim().slice(0,16);
-  if (!myName) { $('lobbyError').textContent = t('needName'); $('nameInput').focus(); return; }
+  if (!myName) { setLobbyError({key:'needName'}); $('nameInput').focus(); return; }
   try { localStorage.setItem('skyDragonName', myName); localStorage.setItem('arenaName', myName); } catch (e) {}
-  $('lobbyError').textContent = '';
+  setLobbyError(null);
   pendingAction = action;
   $('btnCreate').disabled = true; $('btnJoin').disabled = true;
-  setConnStatus(action.kind === 'create' ? t('creating') : t('joining'));
+  setConnStatus(null, action.kind === 'create' ? 'creating' : 'joining');
   if (wsOpen) doPendingAction(); else connect();
 }
 
@@ -708,22 +781,22 @@ function handleMessage(msg) {
     $('btnCreate').disabled = false; $('btnJoin').disabled = false;
     try { history.replaceState(null,'','?room=' + encodeURIComponent(roomCode)); } catch (e) {}
     enterGameUI();
-    if (!wasRejoin) addChatMessage({system:true, text:t('inRoom', roomCode), time:Date.now()});
+    if (!wasRejoin) addChatMessage({system:true, text:STR.ru.inRoom(roomCode), textEn:STR.en.inRoom(roomCode), time:Date.now()});
     resetRunVisuals(true);
     lastSentInput = ''; sendInput(true);
   } else if (msg.type === 'error') {
-    const text = translateError(msg.message);
+    const text = translateError(msg.message, msg.messageEn);
     if (pendingAction && pendingAction.kind === 'rejoin') {
       // Комната не пережила переподключение — честно возвращаемся в лобби
       pendingAction = null; leaveToLobby(false);
-      $('lobbyError').textContent = text;
+      setLobbyError({raw:msg.message, rawEn:msg.messageEn});
     } else if (inRoom && !pendingAction) {
       showToast(text);
     } else {
       pendingAction = null;
       $('btnCreate').disabled = false; $('btnJoin').disabled = false;
-      $('lobbyError').textContent = text;
-      setConnStatus(t('connected'));
+      setLobbyError({raw:msg.message, rawEn:msg.messageEn});
+      setConnStatus(null,'connected');
     }
   } else if (msg.type === 'state') {
     onState(msg);
@@ -746,7 +819,7 @@ function leaveToLobby(sendLeave) {
   inRoom = false; myId = null; roomCode = ''; pendingAction = null;
   snapshots = []; latestState = null; lastTick = -1; pred.ready = false;
   clearKeys(); closeChat();
-  $('chatMsgs').innerHTML = ''; unread = 0; updateChatBadge();
+  $('chatMsgs').innerHTML = ''; chatHistory = []; unread = 0; updateChatBadge();
   $('hud').classList.add('hidden'); $('roomBar').classList.add('hidden');
   $('recordsPanel').classList.add('hidden'); $('touchControls').classList.add('hidden');
   $('chatUI').classList.add('hidden'); $('centerPlate').classList.add('hidden');
@@ -806,7 +879,17 @@ function formatChatTime(time) {
   const hh = String(d.getHours()).padStart(2,'0'), mm = String(d.getMinutes()).padStart(2,'0');
   return hh + ':' + mm;
 }
+let chatHistory = [];
 function addChatMessage(msg) {
+  chatHistory.push(msg);
+  if (chatHistory.length > 120) chatHistory.shift();
+  renderChatMessage(msg);
+}
+function renderChatMessages() {
+  $('chatMsgs').innerHTML = '';
+  for (const msg of chatHistory) renderChatMessage(msg);
+}
+function renderChatMessage(msg) {
   const box = $('chatMsgs');
   const row = document.createElement('div'); row.className = 'msg';
   const time = document.createElement('span'); time.className = 'time';
@@ -999,7 +1082,7 @@ function onState(state) {
   if (self) {
     if (self.alive && (!wasAlive || !pred.ready)) {
       snapPred(self);
-      if (!wasAlive && inRoom) addFloatingText(pred.x+80, pred.y-40, t('flyText'), '#fbbf24', 1.2);
+      if (!wasAlive && inRoom) addFloatingText(pred.x+80, pred.y-40, STR.ru.flyText, '#fbbf24', 1.2, STR.en.flyText);
     }
     wasAlive = !!self.alive;
     serverSelf = self; serverSelfAt = now;
@@ -1032,8 +1115,11 @@ function handleEvent(ev, players) {
   else if (/respawn|spawn/.test(kind)) { color=skin.particle; count=18; }
   spawnParticles(x,y,count,color,60,300,0.75,5);
   if (owner) animFor(owner.id).flashTimer = /bomb|tree|damage|hurt|hit|death|crash/.test(kind) && !/treeclear/.test(kind) ? 0.4 : animFor(owner.id).flashTimer;
-  const evText = (lang==='en' && ev.textEn) ? ev.textEn : ev.text;
-  if (mine && evText) addFloatingText(x, y-36, evText, color, 1.18);
+  if (mine) {
+    const texts = eventTexts(ev);
+    if (texts) addFloatingText(x, y-36, texts.ru, color, 1.18, texts.en);
+    else if (ev.text || ev.textEn) addFloatingText(x, y-36, ev.text || ev.textEn, color, 1.18, ev.textEn);
+  }
 }
 
 // ================= HUD / РЕКОРДЫ / ПЛАШКИ =================
@@ -2307,8 +2393,9 @@ function frame(now) {
     ctx.save();
     ctx.globalAlpha=Math.min(1, f.life/(f.maxLife*0.4));
     ctx.font='900 '+Math.round(16*f.scale/camera.zoom)+'px -apple-system,BlinkMacSystemFont,sans-serif';
-    ctx.fillStyle='#0f172a'; ctx.fillText(f.text, f.x+3/camera.zoom, f.y+3/camera.zoom);
-    ctx.fillStyle=f.color; ctx.fillText(f.text, f.x, f.y);
+    const fText = lang==='en' ? (f.textEn && !hasCyrillic(f.textEn) ? f.textEn : (translatePopupText(f.text) || '✨')) : f.text;
+    ctx.fillStyle='#0f172a'; ctx.fillText(fText, f.x+3/camera.zoom, f.y+3/camera.zoom);
+    ctx.fillStyle=f.color; ctx.fillText(fText, f.x, f.y);
     ctx.restore();
   }
   ctx.restore();
@@ -2450,6 +2537,11 @@ function applyLang() {
   $('touchRight').setAttribute('aria-label', t('steerDown'));
   $('touchTuck').setAttribute('aria-label', t('tuckLabel'));
   $('btnSound').setAttribute('aria-label', t('sound'));
+  $('btnRecordsToggle').setAttribute('aria-label', t(recordsCollapsed ? 'expand' : 'collapse'));
+  $('skinGrid').setAttribute('aria-label', t('skinGroup'));
+  renderChatMessages();
+  if (lobbyErrorState) setLobbyError(lobbyErrorState);
+  if (toastKey && $('toast').classList.contains('show')) $('toast').textContent = t(toastKey);
   $('btnPlateNew').textContent = '🔄 ' + t('newGame');
   $('btnPlateLeave').textContent = '🚪 ' + t('leave');
   const langLabel = '🌐 ' + lang.toUpperCase();
@@ -2463,8 +2555,9 @@ function applyLang() {
     updatePlate(players.find(p=>p.id===myId)||null, latestState, players);
     updateHUD(players.find(p=>p.id===myId)||null, latestState);
   }
-  if (!wsOpen && !inRoom) setConnStatus(performance.now()-connectStartedAt > 2500 ? t('waking') : t('connecting'));
-  else if (wsOpen && !inRoom && !pendingAction) setConnStatus(t('connected'));
+  if (!wsOpen && !inRoom) setConnStatus(null, performance.now()-connectStartedAt > 2500 ? 'waking' : 'connecting');
+  else if (wsOpen && !inRoom && !pendingAction) setConnStatus(null,'connected');
+  else if (connStatusKey) setConnStatus(null, connStatusKey);
 }
 function toggleLang() {
   lang = lang === 'ru' ? 'en' : 'ru';
@@ -2478,7 +2571,7 @@ $('btnLangGame').addEventListener('click', toggleLang);
 $('btnCreate').addEventListener('click', () => startAction({kind:'create'}));
 $('btnJoin').addEventListener('click', () => {
   const code = $('codeInput').value.trim().toUpperCase();
-  if (!code) { $('lobbyError').textContent = t('needCode'); $('codeInput').focus(); return; }
+  if (!code) { setLobbyError({key:'needCode'}); $('codeInput').focus(); return; }
   startAction({kind:'join', code});
 });
 $('codeInput').addEventListener('keydown', e => { if (e.code==='Enter') $('btnJoin').click(); });
@@ -2504,7 +2597,7 @@ $('btnCopyLink').addEventListener('click', async () => {
   const link = location.origin + location.pathname + '?room=' + encodeURIComponent(roomCode);
   try {
     await navigator.clipboard.writeText(link);
-    showToast(t('copied'));
+    showToast(null,'copied');
   } catch (e) {
     const ta = document.createElement('textarea');
     ta.value = link; ta.style.position='fixed'; ta.style.opacity='0';
@@ -2512,7 +2605,7 @@ $('btnCopyLink').addEventListener('click', async () => {
     let ok = false;
     try { ok = document.execCommand('copy'); } catch (err) {}
     ta.remove();
-    showToast(ok ? t('copied') : t('copyFail'));
+    showToast(null, ok ? 'copied' : 'copyFail');
   }
 });
 let recordsCollapsed = false;
@@ -2520,6 +2613,7 @@ $('btnRecordsToggle').addEventListener('click', () => {
   recordsCollapsed = !recordsCollapsed;
   $('recordsBody').classList.toggle('hidden', recordsCollapsed);
   $('btnRecordsToggle').textContent = recordsCollapsed ? '+' : '–';
+  $('btnRecordsToggle').setAttribute('aria-label', t(recordsCollapsed ? 'expand' : 'collapse'));
 });
 $('chatBtn').addEventListener('click', () => chatOpen ? closeChat() : openChat());
 $('chatClose').addEventListener('click', closeChat);
