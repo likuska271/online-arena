@@ -909,7 +909,13 @@ function stepPred(dt) {
   if (pred.vx < 195) pred.vx += (195-pred.vx)*3.0*dt;
   speed = Math.hypot(pred.vx,pred.vy);
   if (speed > 1480) { const r=1480/speed; pred.vx*=r; pred.vy*=r; speed=1480; }
-  if (speed < 270 && pred.vy > 0 && !keys.left && !keys.right) pred.angle += 0.55*dt;
+  // Срыв на малой скорости смягчён как на сервере: 0,28 рад/с, не круче +24°.
+  // Иначе коррекция к запаздывающему серверу раньше роняла скорость под порог,
+  // и нос клюёт вниз быстрее, чем в одиночной игре.
+  if (speed < 270 && pred.vy > 0 && !keys.left && !keys.right &&
+      normalizeAngle(pred.angle) < 0.42) {
+    pred.angle = Math.min(pred.angle + 0.28*dt, pred.angle + (0.42 - normalizeAngle(pred.angle)));
+  }
   pred.x += pred.vx*dt; pred.y += pred.vy*dt;
   if (pred.y >= GROUND_Y-12) { // мягкий отскок, сервер потом поправит
     pred.y = GROUND_Y-12;
@@ -932,10 +938,17 @@ function correctPred(dt) {
   if (dist > 450) { snapPred(serverSelf); return; } // телепорт/возрождение/новая игра
   const f = 1 - Math.exp(-dt*3.5); // мягкая коррекция без дёргания
   pred.x += dx*f; pred.y += dy*f;
-  const fv = 1 - Math.exp(-dt*2.5);
+  const fv = 1 - Math.exp(-dt*1.2); // мягче: жёсткая тяга к устаревшей скорости роняла её под порог срыва
   pred.vx += ((serverSelf.vx||0)-pred.vx)*fv;
   pred.vy += ((serverSelf.vy||0)-pred.vy)*fv;
-  pred.angle = angleLerp(pred.angle, serverSelf.angle||0, 1-Math.exp(-dt*2));
+  // Угол НЕ тянем к устаревшему серверному, пока игрок поворачивает: серверный
+  // угол отстаёт на пинг, и коррекция тормозила поворот, а после отпускания
+  // докручивала дракона сама («управление не слушается, дракона крутит»).
+  // Корректируем только без ввода и при большом расхождении (земля/сальто/кольцо).
+  const angleDiff = Math.abs(normalizeAngle((serverSelf.angle||0) - pred.angle));
+  if (!keys.left && !keys.right && angleDiff > 0.5) {
+    pred.angle = angleLerp(pred.angle, serverSelf.angle||0, 1-Math.exp(-dt*5));
+  }
 }
 
 // ================= ИНТЕРПОЛЯЦИЯ ЧУЖИХ =================

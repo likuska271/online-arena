@@ -18,7 +18,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const ALLOW_TEST_HOOKS = process.env.ALLOW_TEST_HOOKS === '1';
 const MAX_PLAYERS = 5;
 const TICK_MS = 1000 / 30;
-const SUBSTEPS = 4; // физика 120 Гц подшагами: столкновения как в одиночной (rAF ~60), без дискретных рывков
+const SUBSTEPS = 2; // физика 60 Гц подшагами, как кадры в одиночной игре (120 Гц ломало ощущение управления)
 const RESPAWN_MS = 2000;
 const START_LIVES = 5;
 
@@ -387,8 +387,13 @@ function updatePlayer(room, p, dt) {
     p.vy *= ratio;
     speed = maxSpeed;
   }
-  if (speed < 270 && p.vy > 0 && !keys.left && !keys.right) {
-    p.angle += 0.55 * dt;
+  // Срыв на малой скорости: в одиночной нос клюёт вниз на 0,55 рад/с.
+  // Онлайн коррекция к запаздывающему серверу раньше загоняла скорость
+  // под порог, и клевок ощущался быстрее, чем в одиночной. Смягчаем:
+  // 0,28 рад/с и не круче +24° — дракон выравнивается, а не клюёт дальше.
+  if (speed < 270 && p.vy > 0 && !keys.left && !keys.right &&
+      normalizeAngle(p.angle) < 0.42) {
+    p.angle = Math.min(p.angle + 0.28 * dt, p.angle + (0.42 - normalizeAngle(p.angle)));
   }
 
   p.x += p.vx * dt;
@@ -541,6 +546,21 @@ function updatePlayer(room, p, dt) {
       if (isUpsideDownOnBack(p.angle)) {
         killPlayer(room, p, '💀 ВРЕЗАЛСЯ НА СПИНЕ!');
         return;
+      }
+      // Касание верхней половины кроны сверху/сбоку на уровне — это отскок
+      // над деревом, а не удар: без урона, сброса комбо, тряски и звука удара.
+      // Клиент на treeclear играет тот же playWindRing, что одиночная версия
+      // играет за правильный пролёт/прыжок над кроной.
+      const crownTopContact = hitCrown && !hitTrunk &&
+        p.y < crownCenterY && p.vy > -80;
+      if (crownTopContact) {
+        t.clearedBy.add(p.id);
+        const jumpBonus = 100 * p.combo;
+        addScore(p, jumpBonus);
+        p.vy = -Math.max(Math.abs(p.vy) * 0.85, 260);
+        pushEvent(room, 'treeclear', p, t.x, crownTopY - 32,
+          `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`);
+        continue;
       }
       p.combo = 1;
       p.vx = Math.max(p.vx * 0.58, 220);
