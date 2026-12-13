@@ -89,30 +89,19 @@ async function waitFor(fn, timeout = 4000) {
     const after = host.state.players.find(p => p.id === host.joined.id);
     check('движение меняет позицию на сервере', after.x > before.x + 40, `x ${before.x} → ${after.x}`);
 
-    // 5) стрельба: хост целится точно в гостя, HP гостя падает
-    const target = guests[0];
-    const targetId = target.joined.id;
-    const hpBefore = host.state.players.find(p => p.id === targetId).hp;
-    let hpAfter = hpBefore;
-    for (let i = 0; i < 60 && hpAfter >= hpBefore; i++) {
-      const me = host.state.players.find(p => p.id === host.joined.id);
-      const tg = host.state.players.find(p => p.id === targetId);
-      const aim = Math.atan2(tg.y - me.y, tg.x - me.x);
-      host.send({ type: 'input', mx: 0, my: 0, aim, firing: true });
-      await sleep(50);
-      hpAfter = host.state.players.find(p => p.id === targetId).hp;
-    }
-    host.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
-    check('выстрел снимает HP другому игроку', hpAfter < hpBefore, `HP ${hpBefore} → ${hpAfter}`);
+    // 5) стрельба и стихии проверяются ниже в отдельной дуэли двух магов
 
     // 6) мусор не роняет сервер
+    host.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+    await sleep(150);
+    const stoppedX = host.state.players.find(p => p.id === host.joined.id).x;
     host.ws.send('это не json {{{');
     host.send({ type: 'input', mx: 'вверх', my: null, aim: NaN, firing: 'да' });
     host.send({ type: 'teleport', x: 0, y: 0 }); // позицию от клиента не принимаем
     await sleep(200);
     const still = host.state.players.find(p => p.id === host.joined.id);
     check('мусорные сообщения игнорируются, телепорт не работает',
-      still.x === after.x || Math.abs(still.x - after.x) < 30, `x=${still.x}`);
+      Math.abs(still.x - stoppedX) < 5, `x=${still.x}`);
 
     // 7) чат: сообщение получают все в комнате, с ником, цветом и временем
     const other = client(); await other.open;
@@ -207,6 +196,111 @@ async function waitFor(fn, timeout = 4000) {
       await waitFor(() => watcher2.lobby && watcher2.lobby.length === 0),
       JSON.stringify(watcher2.lobby));
     watcher2.ws.close();
+
+    // ===== Дуэль магов: стихии, мана, КД, стенки, отражение, вода =====
+    const A = client(); await A.open;
+    A.send({ type: 'create', name: 'МагА' });
+    await waitFor(() => A.joined);
+    const B = client(); await B.open;
+    B.send({ type: 'join', name: 'МагБ', code: A.joined.code });
+    await waitFor(() => B.joined && A.state && A.state.players.length === 2);
+    const pA = () => A.state.players.find(p => p.id === A.joined.id);
+    const pB = () => A.state.players.find(p => p.id === B.joined.id);
+    const aimAt = (from, to) => Math.atan2(to.y - from.y, to.x - from.x);
+    async function moveTo(c, getMe, tx, ty, timeout = 14000) {
+      const start = Date.now();
+      while (Date.now() - start < timeout) {
+        const me = getMe();
+        const dx = tx - me.x, dy = ty - me.y, d = Math.hypot(dx, dy);
+        if (d < 26) break;
+        c.send({ type: 'input', mx: dx / d, my: dy / d, aim: Math.atan2(dy, dx), firing: false });
+        await sleep(90);
+      }
+      c.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+      await sleep(120);
+    }
+
+    // стена карты: маг А бежит на восток в перегородку зала и упирается в неё
+    for (let i = 0; i < 24; i++) { A.send({ type: 'input', mx: 1, my: 0, aim: 0, firing: false }); await sleep(90); }
+    A.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+    await sleep(200);
+    check('сквозь стену карты не пройти', pA().x > 440 && pA().x < 519, `x=${pA().x} (стена на 519)`);
+
+    // сходимся во дворе через дверные проёмы: А слева, Б справа, ~200 единиц друг от друга
+    await Promise.all([
+      (async () => { await moveTo(A, pA, 430, 600); await moveTo(A, pA, 700, 600); })(),
+      (async () => { await moveTo(B, pB, 1170, 600); await moveTo(B, pB, 900, 600); })(),
+    ]);
+    check('маги сошлись во дворе через проходы',
+      Math.abs(pA().x - 700) < 40 && Math.abs(pB().x - 900) < 40,
+      `А=(${pA().x},${pA().y}) Б=(${pB().x},${pB().y})`);
+
+    // 🔥 огонь: тратит ману и снимает 20 HP
+    A.send({ type: 'cast', spell: 'fire', aim: aimAt(pA(), pB()) });
+    check('огонь: шар снял 20 HP цели', await waitFor(() => pB().hp === 80), `HP Б=${pB().hp}`);
+    check('огонь: мана потрачена (15)', pA().mana <= 88, `мана А=${pA().mana}`);
+
+    // КД огня: спам сразу после выстрела не даёт второй шар и не тратит ману
+    const manaBeforeSpam = pA().mana;
+    for (let i = 0; i < 4; i++) A.send({ type: 'cast', spell: 'fire', aim: aimAt(pA(), pB()) });
+    await sleep(250);
+    check('КД: спам огнём в кулдауне не стреляет и не тратит ману',
+      A.state.balls.length === 0 && pA().mana >= manaBeforeSpam - 1,
+      `шаров=${A.state.balls.length}, мана ${manaBeforeSpam} → ${pA().mana}`);
+
+    // 🪨 земля: стенка перед А блокирует шары Б и разбивается за 3 попадания (60 HP / 20)
+    await waitFor(() => pA().mana >= 25 && pA().cd.earth === 0);
+    A.send({ type: 'cast', spell: 'earth', aim: 0 });
+    check('земля: каменная стенка поднялась (60 HP)',
+      await waitFor(() => A.state.earthWalls.length === 1 && A.state.earthWalls[0].hp === 60),
+      JSON.stringify(A.state.earthWalls));
+    for (const expectedHp of [40, 20]) {
+      await waitFor(() => pB().cd.fire === 0 && pB().mana >= 15);
+      B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
+      await waitFor(() => A.state.earthWalls.length === 1 && A.state.earthWalls[0].hp === expectedHp);
+    }
+    check('земля: стенка держит шары (HP 60→40→20), маг за ней цел',
+      A.state.earthWalls[0].hp === 20 && pA().hp === 100,
+      `стенка HP=${A.state.earthWalls[0] && A.state.earthWalls[0].hp}, HP А=${pA().hp}`);
+    await waitFor(() => pB().cd.fire === 0 && pB().mana >= 15);
+    B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
+    check('земля: третий шар разбивает стенку',
+      await waitFor(() => A.state.earthWalls.length === 0) && pA().hp === 100);
+
+    // 💨 воздух: отражение возвращает шар в стрелявшего
+    await waitFor(() => pA().mana >= 20 && pA().cd.air === 0 && pB().mana >= 15 && pB().cd.fire === 0);
+    const hpBbeforeReflect = pB().hp;
+    A.send({ type: 'cast', spell: 'air', aim: 0 });
+    await sleep(70);
+    B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
+    check('воздух: отражённый шар ранит стрелявшего',
+      await waitFor(() => pB().hp === hpBbeforeReflect - 20) && pA().hp === 100,
+      `HP Б ${hpBbeforeReflect} → ${pB().hp}, HP А=${pA().hp}`);
+
+    // 💧 вода: всплеск тушит летящий шар
+    await waitFor(() => pA().mana >= 15 && pA().cd.water === 0 && pB().mana >= 15 && pB().cd.fire === 0);
+    B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
+    await sleep(170); // шар уже в радиусе всплеска
+    A.send({ type: 'cast', spell: 'water', aim: 0 });
+    await sleep(800);
+    check('вода: всплеск потушил шар, урона нет',
+      pA().hp === 100 && A.state.balls.length === 0,
+      `HP А=${pA().hp}, шаров=${A.state.balls.length}`);
+
+    // без маны не стреляет: сливаем ману А огнём на север, пока её не станет < 15
+    let noManaOk = false, manaAtFail = null;
+    for (let i = 0; i < 10 && !noManaOk; i++) {
+      await waitFor(() => pA().cd.fire === 0);
+      const manaBefore = pA().mana;
+      A.send({ type: 'cast', spell: 'fire', aim: -Math.PI / 2 });
+      await sleep(250);
+      if (manaBefore < 15) {
+        manaAtFail = manaBefore;
+        noManaOk = pA().mana >= manaBefore - 1; // мана не потратилась — выстрела не было
+      }
+    }
+    check('без маны огонь не стреляет', noManaOk, `мана при отказе=${manaAtFail}`);
+    A.ws.close(); B.ws.close();
   } finally {
     server.kill();
   }

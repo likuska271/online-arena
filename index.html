@@ -3,13 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Онлайн-арена котиков</title>
+<title>Магическая арена — дуэль стихий</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin:0; font-family: system-ui, sans-serif; background:#1e1b2e; color:#fff; overflow:hidden; touch-action:none; }
-  #join { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:12px; padding:22px 16px 30px; text-align:center; overflow-y:auto; touch-action:pan-y; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#171126; color:#fff; overflow:hidden; touch-action:none; }
+  #join { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:12px; padding:22px 16px 30px; text-align:center; overflow-y:auto; touch-action:pan-y;
+          background:radial-gradient(ellipse at 50% 0%, #3b2a5e 0%, #171126 65%); }
   #join h1 { margin:0; font-size:30px; }
-  #join p { margin:0; opacity:.75; max-width:340px; }
+  #join p { margin:0; opacity:.8; max-width:360px; line-height:1.45; }
   input { width:min(320px,90vw); padding:14px; font-size:18px; border-radius:14px; border:2px solid #a78bfa; background:#2a2545; color:#fff; text-align:center; }
   #codeInput { text-transform:uppercase; letter-spacing:4px; font-weight:700; }
   button { width:min(320px,90vw); padding:14px; font-size:18px; font-weight:700; border:0; border-radius:14px; background:#8b5cf6; color:#fff; cursor:pointer; }
@@ -33,24 +34,39 @@
   #publicHint { opacity:.7; font-size:14px; margin-top:2px; }
   #game { position:fixed; inset:0; display:none; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
-  #hud { position:absolute; top:0; left:0; right:0; display:flex; justify-content:space-between; align-items:flex-start; padding:10px; pointer-events:none; gap:8px; }
-  .panel { background:rgba(20,16,40,.72); border-radius:14px; padding:8px 12px; font-size:14px; pointer-events:auto; }
+  #hud { position:absolute; top:0; left:0; right:0; display:flex; justify-content:space-between; align-items:flex-start; padding:10px; pointer-events:none; gap:8px; z-index:4; }
+  .panel { background:rgba(20,14,38,.75); border:1px solid rgba(255,190,110,.25); border-radius:14px; padding:8px 12px; font-size:14px; pointer-events:auto; }
   #roomCode { font-size:24px; font-weight:800; letter-spacing:3px; }
   .panel button { width:auto; padding:6px 10px; font-size:13px; border-radius:9px; margin-top:4px; }
   #players div { white-space:nowrap; }
   .stick { position:absolute; width:110px; height:110px; border-radius:50%; border:2px solid rgba(255,255,255,.35);
-           background:rgba(255,255,255,.08); display:none; pointer-events:none; transform:translate(-50%,-50%); }
+           background:rgba(255,255,255,.08); display:none; pointer-events:none; transform:translate(-50%,-50%); z-index:3; }
   .knob { position:absolute; left:50%; top:50%; width:48px; height:48px; border-radius:50%;
           background:rgba(255,255,255,.45); transform:translate(-50%,-50%); }
-  #hint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; opacity:.65; pointer-events:none; }
-  #chatUI { position:absolute; left:10px; bottom:34px; z-index:5; }
+  #hint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; opacity:.7; pointer-events:none; z-index:3;
+          text-shadow:0 1px 3px #000; padding:0 8px; }
+  /* кнопки стихий справа внизу */
+  #spells { position:absolute; right:12px; bottom:44px; z-index:5; display:grid;
+            grid-template-columns:64px 64px; gap:10px; }
+  .spellBtn { position:relative; width:64px; height:64px; padding:0; border-radius:50%; overflow:hidden;
+              background:rgba(24,16,46,.85); border:2px solid rgba(255,200,130,.55); font-size:28px; line-height:1; }
+  .spellBtn .cost { position:absolute; left:0; right:0; bottom:5px; font-size:11px; font-weight:800; color:#7dd3fc;
+                    text-shadow:0 1px 2px #000; }
+  .spellBtn .key { position:absolute; top:4px; left:0; right:0; font-size:10px; font-weight:700; opacity:.75; }
+  .spellBtn .cdOverlay { position:absolute; left:0; right:0; bottom:0; height:0%;
+                         background:rgba(5,3,14,.72); pointer-events:none; }
+  .spellBtn .cdText { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+                      font-size:20px; font-weight:800; text-shadow:0 1px 3px #000; pointer-events:none; }
+  .spellBtn.noMana { filter:grayscale(.8) brightness(.6); }
+  .spellBtn:active { transform:scale(.94); }
+  #chatUI { position:absolute; left:10px; bottom:44px; z-index:5; }
   #chatBtn { position:relative; width:54px; height:54px; padding:0; border-radius:50%; font-size:24px;
-             background:rgba(20,16,40,.82); border:2px solid rgba(255,255,255,.35); }
+             background:rgba(20,14,38,.85); border:2px solid rgba(255,200,130,.45); }
   #chatBadge { position:absolute; top:-4px; right:-4px; min-width:22px; height:22px; padding:0 5px;
                border-radius:11px; background:#f43f5e; color:#fff; font-size:13px; font-weight:800;
                line-height:22px; text-align:center; display:none; }
   #chatPanel { display:none; flex-direction:column; width:min(340px,86vw); height:min(320px,52vh);
-               margin-bottom:8px; background:rgba(20,16,40,.92); border:2px solid rgba(255,255,255,.22);
+               margin-bottom:8px; background:rgba(20,14,38,.94); border:2px solid rgba(255,200,130,.3);
                border-radius:16px; overflow:hidden; }
   #chatPanel.open { display:flex; }
   #chatHead { display:flex; justify-content:space-between; align-items:center; padding:8px 12px;
@@ -70,9 +86,10 @@
 <body>
 
 <div id="join">
-  <h1>🐱 Онлайн-арена</h1>
-  <p>До 5 игроков в реальном времени. Левый джойстик — движение, правый — прицел и стрельба.</p>
-  <input id="nameInput" maxlength="16" placeholder="Твоё имя">
+  <h1>🧙 Магическая арена</h1>
+  <p>Дуэль магов в капюшонах, до 5 игроков. 🔥 Огонь — атака, 🪨 Земля — стенка,
+     💨 Воздух — отражение, 💧 Вода — защита. Следи за маной и кулдаунами!</p>
+  <input id="nameInput" maxlength="16" placeholder="Имя мага">
   <label id="publicRow">
     <input type="checkbox" id="publicCheck" checked>
     <span>
@@ -105,6 +122,12 @@
   </div>
   <div class="stick" id="stickL"><div class="knob"></div></div>
   <div class="stick" id="stickR"><div class="knob"></div></div>
+  <div id="spells">
+    <button class="spellBtn" id="spellFire" title="Огонь: огненный шар">🔥<span class="key">1 / Q</span><span class="cost">15💧</span><span class="cdOverlay"></span><span class="cdText"></span></button>
+    <button class="spellBtn" id="spellEarth" title="Земля: каменная стенка">🪨<span class="key">2 / E</span><span class="cost">25💧</span><span class="cdOverlay"></span><span class="cdText"></span></button>
+    <button class="spellBtn" id="spellAir" title="Воздух: отражение атаки">💨<span class="key">3 / R</span><span class="cost">20💧</span><span class="cdOverlay"></span><span class="cdText"></span></button>
+    <button class="spellBtn" id="spellWater" title="Вода: всплеск, тушит огонь">💧<span class="key">4 / F</span><span class="cost">15💧</span><span class="cdOverlay"></span><span class="cdText"></span></button>
+  </div>
   <div id="chatUI">
     <div id="chatPanel">
       <div id="chatHead"><span>💬 Чат комнаты</span><button id="chatClose">✕</button></div>
@@ -116,22 +139,33 @@
     </div>
     <button id="chatBtn">💬<span id="chatBadge">0</span></button>
   </div>
-  <div id="hint">Слева — идти, справа — целиться и стрелять. На компьютере: WASD + мышь, Enter — чат.</div>
+  <div id="hint">Слева — идти, справа — прицел и огонь 🔥, кнопки стихий — справа. На компьютере: WASD + мышь, 1-4 или Q E R F — стихии, Enter — чат.</div>
 </div>
 
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const ARENA = { w: 960, h: 640 };
+// Проекция как в Ultima Online: косоугольная военная (military projection),
+// ромб-тайл почти квадратный, оси под 45°, вертикаль НЕ сжата 2:1.
+const ISO_X = 0.60, ISO_Y = 0.60;
+const isoX = (x, y) => (x - y) * ISO_X;
+const isoY = (x, y) => (x + y) * ISO_Y;
+// экранный вектор (куда тянет джойстик / куда смотрит мышь) -> мировой вектор
+function screenToWorld(dx, dy) {
+  const a = dx / ISO_X, b = dy / ISO_Y; // a = wx-wy, b = wx+wy
+  return { x: (a + b) / 2, y: (b - a) / 2 };
+}
+let MAP = { w: 1600, h: 1200, walls: [], zones: [] };
+let SPELLS = { fire:{mana:15,cd:800}, earth:{mana:25,cd:4000}, air:{mana:20,cd:5000}, water:{mana:15,cd:4000} };
 let ws = null, myId = null, roomCode = '';
-let lobbyRoomsList = []; // комнаты из лобби, как прислал сервер
-let pendingAction = null; // create/join, ждущий открытия соединения
+let lobbyRoomsList = [];
+let pendingAction = null;
 let reconnectTimer = null;
-let latest = { players: [], bullets: [] };
-const shown = new Map(); // id -> {x,y} сглаженные позиции для интерполяции
+let latest = { players: [], balls: [], earthWalls: [], events: [] };
+const shown = new Map(); // id -> {x,y,phase} сглаженные позиции
 const input = { mx: 0, my: 0, aim: 0, firing: false };
+let btnFiring = false;
 
-// код комнаты из ссылки ?room=CODE
 const urlRoom = new URLSearchParams(location.search).get('room');
 if (urlRoom) $('codeInput').value = urlRoom.toUpperCase().slice(0, 5);
 $('nameInput').value = localStorage.getItem('arenaName') || '';
@@ -151,7 +185,6 @@ function connect(action) {
   $('error').textContent = 'Подключаюсь… (бесплатный сервер может просыпаться до минуты)';
   ensureSocket();
 }
-// Одно соединение на всё: сначала лобби со списком комнат, потом сама игра.
 function ensureSocket() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   ws = new WebSocket(wsUrl());
@@ -162,22 +195,27 @@ function ensureSocket() {
   ws.onmessage = ev => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === 'lobby') { lobbyRoomsList = msg.rooms || []; renderLobby(); }
-    if (msg.type === 'error') $('error').textContent = msg.message; // соединение не рвём: можно выбрать другую комнату
+    if (msg.type === 'error') $('error').textContent = msg.message;
     if (msg.type === 'joined') {
       myId = msg.id; roomCode = msg.code;
+      if (msg.map) MAP = msg.map;
+      if (msg.spells) SPELLS = msg.spells;
       $('error').textContent = '';
       $('roomCode').textContent = roomCode;
       history.replaceState(null, '', '?room=' + roomCode);
       $('join').style.display = 'none';
       $('game').style.display = 'block';
-      if (document.activeElement) document.activeElement.blur(); // чтобы WASD работал сразу
+      if (document.activeElement) document.activeElement.blur();
       resize();
     }
-    if (msg.type === 'state') { latest = msg; renderPlayersList(); }
+    if (msg.type === 'state') {
+      latest = msg; renderPlayersList();
+      for (const e of msg.events || []) spawnEventParticles(e);
+    }
     if (msg.type === 'chat') addChatMessage(msg);
   };
   ws.onclose = () => {
-    if (myId) return; // в игре обрыв не лечим переподключением лобби
+    if (myId) return;
     if (!pendingAction) $('lobbyEmpty').textContent = 'Соединение потеряно, переподключаюсь…';
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(ensureSocket, 2000);
@@ -208,7 +246,7 @@ function renderLobby() {
     const creator = document.createElement('div');
     creator.className = 'roomCreator';
     creator.style.color = room.creatorColor || '#fff';
-    creator.textContent = '🐱 ' + room.creator; // textContent — ник без XSS
+    creator.textContent = '🧙 ' + room.creator;
     const meta = document.createElement('div');
     meta.className = 'roomMeta';
     meta.textContent = `Комната ${room.code} · ${room.players}/${room.maxPlayers} игроков`;
@@ -242,7 +280,7 @@ $('publicCheck').addEventListener('change', () => {
     ? 'Сними галочку — будет личная, только по коду'
     : 'В списке её не будет, войти смогут только по коду или ссылке';
 });
-ensureSocket(); // подключаемся к лобби сразу при открытии страницы
+ensureSocket();
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); btn.textContent = 'Скопировано ✓'; }
   catch { btn.textContent = text; }
@@ -272,7 +310,7 @@ function addChatMessage(msg) {
     nick.textContent = (msg.name || 'Котик') + ': ';
     row.appendChild(nick);
   }
-  row.appendChild(document.createTextNode(String(msg.text || ''))); // textContent — без XSS
+  row.appendChild(document.createTextNode(String(msg.text || '')));
   box.appendChild(row);
   while (box.children.length > 50) box.removeChild(box.firstChild);
   box.scrollTop = box.scrollHeight;
@@ -311,8 +349,30 @@ $('chatInput').addEventListener('keydown', e => {
   if (e.code === 'Enter') { e.preventDefault(); sendChat(); }
   if (e.code === 'Escape') closeChat();
 });
+const isTyping = () => document.activeElement === $('chatInput');
 
-// --- ввод: два виртуальных джойстика (twin-stick) ---
+// --- заклинания: кнопки стихий и клавиши ---
+function cast(spell) {
+  if (!myId || isTyping() || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'cast', spell, aim: input.aim }));
+}
+function bindSpell(id, spell, hold) {
+  const el = $(id);
+  el.addEventListener('pointerdown', e => {
+    e.preventDefault(); e.stopPropagation();
+    if (hold) btnFiring = true; else cast(spell);
+  });
+  const end = e => { if (hold) btnFiring = false; };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('pointerleave', end);
+}
+bindSpell('spellFire', 'fire', true);   // огонь можно держать
+bindSpell('spellEarth', 'earth', false);
+bindSpell('spellAir', 'air', false);
+bindSpell('spellWater', 'water', false);
+
+// --- ввод: два виртуальных джойстика ---
 const sticks = {
   L: { el: $('stickL'), id: null, cx: 0, cy: 0 },
   R: { el: $('stickR'), id: null, cx: 0, cy: 0 },
@@ -326,7 +386,7 @@ function stickVector(s, x, y) {
   return { x: dx / max, y: dy / max, mag: Math.min(1, len / max) };
 }
 addEventListener('pointerdown', e => {
-  if (!myId || e.target.closest('.panel, #chatUI')) return;
+  if (!myId || e.target.closest('.panel, #chatUI, #spells')) return;
   const s = e.clientX < innerWidth / 2 ? sticks.L : sticks.R;
   if (s.id !== null) return;
   s.id = e.pointerId; s.cx = e.clientX; s.cy = e.clientY;
@@ -334,13 +394,22 @@ addEventListener('pointerdown', e => {
   stickVector(s, e.clientX, e.clientY);
 });
 addEventListener('pointermove', e => {
-  mouse.x = e.clientX; mouse.y = e.clientY;
+  mouse.x = e.clientX; mouse.y = e.clientY; mouse.seen = true;
   for (const key of ['L', 'R']) {
     const s = sticks[key];
     if (s.id !== e.pointerId) continue;
     const v = stickVector(s, e.clientX, e.clientY);
-    if (key === 'L') { input.mx = v.mag > 0.15 ? v.x : 0; input.my = v.mag > 0.15 ? v.y : 0; }
-    if (key === 'R' && v.mag > 0.25) { input.aim = Math.atan2(v.y, v.x); input.firing = true; }
+    if (key === 'L') {
+      if (v.mag > 0.15) {
+        const w = screenToWorld(v.x, v.y), l = Math.hypot(w.x, w.y) || 1;
+        input.mx = w.x / l * v.mag; input.my = w.y / l * v.mag;
+      } else { input.mx = 0; input.my = 0; }
+    }
+    if (key === 'R' && v.mag > 0.25) {
+      const w = screenToWorld(v.x, v.y);
+      input.aim = Math.atan2(w.y, w.x);
+      input.firing = true;
+    }
   }
 });
 function pointerEnd(e) {
@@ -355,50 +424,101 @@ function pointerEnd(e) {
 addEventListener('pointerup', pointerEnd);
 addEventListener('pointercancel', pointerEnd);
 
-// --- клавиатура и мышь для компьютера ---
-// ВАЖНО: клавиши читаем по e.code (физическая клавиша), а не e.key:
-// на русской раскладке e.key для WASD даёт «ц/ф/ы/в», и движение не работало.
-const keys = {}, mouse = { x: 0, y: 0, down: false };
-const isTyping = () => document.activeElement === $('chatInput');
+// --- клавиатура и мышь (клавиши по e.code — работает на русской раскладке) ---
+const keys = {}, mouse = { x: 0, y: 0, down: false, seen: false };
+const SPELL_KEYS = {
+  Digit1: 'fire', KeyQ: 'fire',
+  Digit2: 'earth', KeyE: 'earth',
+  Digit3: 'air', KeyR: 'air',
+  Digit4: 'water', KeyF: 'water',
+};
 addEventListener('keydown', e => {
-  if (isTyping()) return; // печатаем в чате — игрок не двигается
+  if (isTyping()) return;
   if (myId && e.code === 'Enter') { e.preventDefault(); openChat(); return; }
   keys[e.code] = true;
+  if (myId && !e.repeat && SPELL_KEYS[e.code]) cast(SPELL_KEYS[e.code]);
   if (myId && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
 });
 addEventListener('keyup', e => keys[e.code] = false);
-addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouse.down = false; });
-addEventListener('mousedown', e => { if (myId && !e.target.closest('.panel, #chatUI')) mouse.down = true; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouse.down = false; btnFiring = false; });
+addEventListener('mousedown', e => { if (myId && !e.target.closest('.panel, #chatUI, #spells')) mouse.down = true; });
 addEventListener('mouseup', () => mouse.down = false);
 
-// шлём ввод 30 раз в секунду, как тик сервера
+// шлём ввод 30 раз в секунду
 setInterval(() => {
   if (!ws || ws.readyState !== WebSocket.OPEN || !myId) return;
   if (sticks.L.id === null) {
     if (isTyping()) { input.mx = 0; input.my = 0; }
     else {
-      input.mx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
-      input.my = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+      const sx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+      const sy = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+      if (sx || sy) {
+        const w = screenToWorld(sx, sy), l = Math.hypot(w.x, w.y) || 1;
+        input.mx = w.x / l; input.my = w.y / l;
+      } else { input.mx = 0; input.my = 0; }
     }
   }
   if (sticks.R.id === null) {
-    const me = latest.players.find(p => p.id === myId);
-    if (me) {
-      const s = viewScale(), ox = viewOffsetX(), oy = viewOffsetY();
-      input.aim = Math.atan2((mouse.y - oy) / s - me.y, (mouse.x - ox) / s - me.x);
+    // прицел мышью от центра экрана (камера следует за магом)
+    if (mouse.seen && !isTyping()) {
+      const w = screenToWorld(mouse.x - innerWidth / 2, mouse.y - innerHeight / 2);
+      if (Math.hypot(w.x, w.y) > 0.01) input.aim = Math.atan2(w.y, w.x);
+    } else if (sticks.L.id !== null && (input.mx || input.my)) {
+      input.aim = Math.atan2(input.my, input.mx); // на телефоне без правого джойстика смотрим куда идём
     }
-    input.firing = mouse.down || (!isTyping() && !!keys.Space);
+    input.firing = mouse.down || btnFiring || (!isTyping() && !!keys.Space);
+  } else if (btnFiring) {
+    input.firing = true;
   }
   ws.send(JSON.stringify({ type: 'input', mx: input.mx, my: input.my, aim: input.aim, firing: input.firing }));
 }, 1000 / 30);
 
-// --- отрисовка с интерполяцией чужих игроков ---
+// --- отрисовка: военная проекция, ламповый свет, маги в капюшонах ---
 const cv = $('cv'), ctx = cv.getContext('2d');
 function resize() { cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; }
 addEventListener('resize', resize); resize();
-const viewScale = () => Math.min(innerWidth / ARENA.w, innerHeight / ARENA.h);
-const viewOffsetX = () => (innerWidth - ARENA.w * viewScale()) / 2;
-const viewOffsetY = () => (innerHeight - ARENA.h * viewScale()) / 2;
+const viewScale = () => Math.max(0.42, Math.min(1.0, Math.min(innerWidth / 980, innerHeight / 820)));
+let cam = { x: isoX(800, 600), y: isoY(800, 600) };
+
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, ((n >> 16) & 255) * f), g = Math.min(255, ((n >> 8) & 255) * f), b = Math.min(255, (n & 255) * f);
+  return `rgb(${r|0},${g|0},${b|0})`;
+}
+const hash2 = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+
+// частицы (лимит, чтобы телефон не тормозил)
+const particles = [];
+const MAX_PARTICLES = 320;
+function addParticle(x, y, vx, vy, vz, life, size, color, grav = 0) {
+  if (particles.length >= MAX_PARTICLES) return;
+  particles.push({ x, y, z: 26, vx, vy, vz, life, maxLife: life, size, color, grav });
+}
+function burst(x, y, n, colors, speed, life, size, vz = 60, grav = -160) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = speed * (0.3 + Math.random() * 0.7);
+    addParticle(x, y, Math.cos(a) * s, Math.sin(a) * s, vz * Math.random(),
+      life * (0.6 + Math.random() * 0.7), size * (0.7 + Math.random() * 0.7),
+      colors[(Math.random() * colors.length) | 0], grav);
+  }
+}
+function spawnEventParticles(e) {
+  if (!e || typeof e.x !== 'number') return;
+  switch (e.kind) {
+    case 'castFire': burst(e.x, e.y, 8, ['#ffb347', '#ff7b2f', '#ffe08a'], 70, 0.35, 4, 40, 0); break;
+    case 'hit': burst(e.x, e.y, 16, ['#ff5a2f', '#ffb347', '#fff1b0'], 150, 0.5, 5); break;
+    case 'wallHit': burst(e.x, e.y, 10, ['#ffb347', '#c9b8a3', '#8a7a63'], 110, 0.45, 4); break;
+    case 'castEarth': burst(e.x, e.y, 22, ['#a98f6d', '#7d6a4f', '#cbb58f'], 90, 0.7, 6, 130); break;
+    case 'earthHit': burst(e.x, e.y, 10, ['#a98f6d', '#ffb347'], 110, 0.5, 5); break;
+    case 'earthCrumble': burst(e.x, e.y, 30, ['#8a7557', '#6b583d', '#b39a72'], 140, 0.9, 7, 90); break;
+    case 'castAir': burst(e.x, e.y, 18, ['#dff6ff', '#a5e3ff', '#ffffff'], 170, 0.55, 4, 30, 0); break;
+    case 'reflect': burst(e.x, e.y, 20, ['#ffffff', '#a5e3ff', '#ffb347'], 200, 0.5, 5, 60, 0); break;
+    case 'castWater': burst(e.x, e.y, 30, ['#57c8ff', '#bdeaff', '#2f8fff'], 210, 0.7, 5, 150); break;
+    case 'extinguish': burst(e.x, e.y, 18, ['#bdeaff', '#d8d8e8', '#57c8ff'], 90, 0.7, 6, 90, -40); break;
+    case 'death': burst(e.x, e.y, 34, ['#c4b5fd', '#8b5cf6', '#ffffff'], 160, 1.0, 6, 120, -60); break;
+    case 'respawn': burst(e.x, e.y, 24, ['#ffe9a8', '#fff7d6', '#c4b5fd'], 80, 0.9, 5, 140, -30); break;
+  }
+}
 
 function renderPlayersList() {
   const box = $('players');
@@ -413,61 +533,521 @@ function renderPlayersList() {
   }
   const count = document.createElement('div');
   count.style.opacity = '.6';
-  count.textContent = `${latest.players.length}/5 игроков`;
+  count.textContent = `${latest.players.length}/5 магов`;
   box.appendChild(count);
 }
 
-function draw() {
-  requestAnimationFrame(draw);
-  const s = viewScale() * devicePixelRatio;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#241f42'; ctx.fillRect(0, 0, cv.width, cv.height);
-  ctx.translate(viewOffsetX() * devicePixelRatio, viewOffsetY() * devicePixelRatio);
-  ctx.scale(s, s);
-  // поле
-  ctx.fillStyle = '#322a5c'; ctx.fillRect(0, 0, ARENA.w, ARENA.h);
-  ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1;
-  for (let x = 0; x <= ARENA.w; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ARENA.h); ctx.stroke(); }
-  for (let y = 0; y <= ARENA.h; y += 80) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(ARENA.w, y); ctx.stroke(); }
-  ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 4; ctx.strokeRect(0, 0, ARENA.w, ARENA.h);
+// кнопки стихий: затемнение КД и нехватка маны
+const spellBtnEls = { fire: $('spellFire'), earth: $('spellEarth'), air: $('spellAir'), water: $('spellWater') };
+function updateSpellButtons(me) {
+  for (const name of Object.keys(spellBtnEls)) {
+    const el = spellBtnEls[name];
+    const cd = me && me.cd ? me.cd[name] : 0;
+    const total = SPELLS[name] ? SPELLS[name].cd : 1;
+    el.querySelector('.cdOverlay').style.height = (cd > 0 ? Math.min(100, cd / total * 100) : 0) + '%';
+    el.querySelector('.cdText').textContent = cd > 0 ? (cd / 1000).toFixed(cd < 1000 ? 1 : 0) : '';
+    el.classList.toggle('noMana', !!me && me.mana < (SPELLS[name] ? SPELLS[name].mana : 0));
+  }
+}
 
+// ромб пола / верх коробки
+function diamond(x, y, w, h, lift = 0) {
+  ctx.beginPath();
+  ctx.moveTo(isoX(x, y), isoY(x, y) - lift);
+  ctx.lineTo(isoX(x + w, y), isoY(x + w, y) - lift);
+  ctx.lineTo(isoX(x + w, y + h), isoY(x + w, y + h) - lift);
+  ctx.lineTo(isoX(x, y + h), isoY(x, y + h) - lift);
+  ctx.closePath();
+}
+// каменная коробка: две видимые грани + верх (стены, колонны, земляные стенки)
+function drawBox(x, y, w, h, height, top, left, right) {
+  // левая грань (юго-западная)
+  ctx.beginPath();
+  ctx.moveTo(isoX(x, y + h), isoY(x, y + h) - height);
+  ctx.lineTo(isoX(x + w, y + h), isoY(x + w, y + h) - height);
+  ctx.lineTo(isoX(x + w, y + h), isoY(x + w, y + h));
+  ctx.lineTo(isoX(x, y + h), isoY(x, y + h));
+  ctx.closePath(); ctx.fillStyle = left; ctx.fill();
+  // правая грань (юго-восточная)
+  ctx.beginPath();
+  ctx.moveTo(isoX(x + w, y), isoY(x + w, y) - height);
+  ctx.lineTo(isoX(x + w, y + h), isoY(x + w, y + h) - height);
+  ctx.lineTo(isoX(x + w, y + h), isoY(x + w, y + h));
+  ctx.lineTo(isoX(x + w, y), isoY(x + w, y));
+  ctx.closePath(); ctx.fillStyle = right; ctx.fill();
+  // верх
+  diamond(x, y, w, h, height); ctx.fillStyle = top; ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+function stoneLines(x, y, w, h, height) {
+  ctx.strokeStyle = 'rgba(0,0,0,.22)'; ctx.lineWidth = 1;
+  const rows = Math.max(1, Math.round(height / 26));
+  for (let i = 1; i < rows; i++) {
+    const lift = height * i / rows;
+    ctx.beginPath();
+    ctx.moveTo(isoX(x, y + h), isoY(x, y + h) - lift);
+    ctx.lineTo(isoX(x + w, y + h), isoY(x + w, y + h) - lift);
+    ctx.lineTo(isoX(x + w, y), isoY(x + w, y) - lift);
+    ctx.stroke();
+  }
+}
+
+// факелы: тёплый мерцающий свет
+const TORCHES = [
+  [505, 470], [505, 730], [1095, 470], [1095, 730],
+  [180, 120], [1420, 120], [180, 1080], [1420, 1080],
+  [800, 90], [800, 1110], [90, 600], [1510, 600],
+];
+function drawTorch(x, y, t) {
+  const sx = isoX(x, y), sy = isoY(x, y);
+  const flick = 0.85 + Math.sin(t * 11 + x * 0.7 + y) * 0.1 + Math.sin(t * 23 + y) * 0.05;
+  // тёплое пятно света на полу
+  ctx.save();
+  ctx.translate(sx, sy); ctx.scale(1, 0.72);
+  const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 190 * flick);
+  g.addColorStop(0, 'rgba(255,176,84,.34)');
+  g.addColorStop(0.55, 'rgba(255,140,50,.13)');
+  g.addColorStop(1, 'rgba(255,120,40,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 190 * flick, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // кронштейн и пламя
+  ctx.strokeStyle = '#3a2a1a'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(sx, sy - 34); ctx.lineTo(sx, sy - 62); ctx.stroke();
+  const fh = 20 * flick;
+  const fg = ctx.createRadialGradient(sx, sy - 66, 1, sx, sy - 66, 26 * flick);
+  fg.addColorStop(0, 'rgba(255,244,190,.95)');
+  fg.addColorStop(0.4, 'rgba(255,170,60,.85)');
+  fg.addColorStop(1, 'rgba(255,110,30,0)');
+  ctx.fillStyle = fg;
+  ctx.beginPath(); ctx.ellipse(sx, sy - 66, 11 * flick, fh, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff6cf';
+  ctx.beginPath(); ctx.ellipse(sx, sy - 62, 4.5, 8 * flick, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+// маг в капюшоне, рисуем кодом
+function drawMage(p, d, t) {
+  const sx = isoX(d.x, d.y), sy = isoY(d.x, d.y);
+  const bob = p.moving ? Math.abs(Math.sin(d.phase)) * 4 : Math.sin(t * 2 + p.id) * 1.2;
+  const sway = p.moving ? Math.sin(d.phase) * 3 : 0;
+  // экранное направление прицела
+  let fx = (Math.cos(p.aim) - Math.sin(p.aim)) * ISO_X;
+  let fy = (Math.cos(p.aim) + Math.sin(p.aim)) * ISO_Y;
+  const fl = Math.hypot(fx, fy) || 1; fx /= fl; fy /= fl;
+
+  // тень
+  ctx.fillStyle = 'rgba(0,0,0,.38)';
+  ctx.beginPath(); ctx.ellipse(sx, sy + 2, 24, 11, 0, 0, Math.PI * 2); ctx.fill();
+
+  const baseY = sy - bob;
+  const robe = p.color, dark = shade(p.color, 0.55), darker = shade(p.color, 0.38), light = shade(p.color, 1.25);
+  // мантия: трапеция с волнистым подолом
+  ctx.beginPath();
+  ctx.moveTo(sx - 13 + sway * 0.4, baseY - 44);
+  ctx.quadraticCurveTo(sx - 24, baseY - 18, sx - 22 + sway, baseY - 2);
+  ctx.quadraticCurveTo(sx - 11 + sway, baseY + 3, sx + sway, baseY - 2);
+  ctx.quadraticCurveTo(sx + 11 + sway, baseY + 3, sx + 22 + sway, baseY - 2);
+  ctx.quadraticCurveTo(sx + 24, baseY - 18, sx + 13 + sway * 0.4, baseY - 44);
+  ctx.quadraticCurveTo(sx, baseY - 50, sx - 13 + sway * 0.4, baseY - 44);
+  ctx.closePath();
+  const rg = ctx.createLinearGradient(sx - 22, 0, sx + 22, 0);
+  rg.addColorStop(0, darker); rg.addColorStop(0.45, robe); rg.addColorStop(1, dark);
+  ctx.fillStyle = rg; ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 1.5; ctx.stroke();
+  // складки и пояс
+  ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 2;
+  for (const off of [-11, 0, 11]) {
+    ctx.beginPath(); ctx.moveTo(sx + off * 0.6, baseY - 34);
+    ctx.quadraticCurveTo(sx + off + sway, baseY - 16, sx + off * 1.5 + sway, baseY - 3); ctx.stroke();
+  }
+  ctx.strokeStyle = '#e8c476'; ctx.lineWidth = 3.5;
+  ctx.beginPath(); ctx.moveTo(sx - 14, baseY - 30); ctx.quadraticCurveTo(sx, baseY - 26, sx + 14, baseY - 30); ctx.stroke();
+
+  // посох в сторону прицела со светящимся кристаллом
+  const handX = sx + fx * 17, handY = baseY - 36 + fy * 10;
+  const tipX = handX + fx * 26, tipY = handY - 30 + fy * 14;
+  ctx.strokeStyle = '#5a4028'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(handX - fx * 6, handY + 22); ctx.lineTo(tipX, tipY); ctx.stroke();
+  // рукав
+  ctx.strokeStyle = dark; ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.moveTo(sx + fx * 8, baseY - 40); ctx.lineTo(handX, handY); ctx.stroke();
+  const pulse = 0.8 + Math.sin(t * 5 + p.id * 2) * 0.2;
+  const og = ctx.createRadialGradient(tipX, tipY, 1, tipX, tipY, 20 * pulse);
+  og.addColorStop(0, 'rgba(255,255,255,.95)');
+  og.addColorStop(0.35, robe);
+  og.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = og;
+  ctx.beginPath(); ctx.arc(tipX, tipY, 20 * pulse, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = light;
+  ctx.beginPath(); ctx.arc(tipX, tipY, 5, 0, Math.PI * 2); ctx.fill();
+
+  // капюшон и лицо в тени
+  const hx = sx + fx * 3, hy = baseY - 56;
+  ctx.beginPath();
+  ctx.moveTo(hx - 15, hy + 12);
+  ctx.quadraticCurveTo(hx - 17, hy - 12, hx - fx * 4, hy - 19);
+  ctx.quadraticCurveTo(hx + 4 - fx * 10, hy - 26, hx + 15, hy - 8);
+  ctx.quadraticCurveTo(hx + 17, hy + 8, hx + 13, hy + 14);
+  ctx.quadraticCurveTo(hx, hy + 8, hx - 15, hy + 12);
+  ctx.closePath();
+  const hg = ctx.createLinearGradient(hx - 16, 0, hx + 16, 0);
+  hg.addColorStop(0, darker); hg.addColorStop(0.5, dark); hg.addColorStop(1, robe);
+  ctx.fillStyle = hg; ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 1.5; ctx.stroke();
+  // тёмный провал лица и светящиеся глаза
+  ctx.fillStyle = '#140f22';
+  ctx.beginPath(); ctx.ellipse(hx + fx * 5, hy + 1, 9.5, 11, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  const ex = hx + fx * 7, ey = hy;
+  ctx.beginPath(); ctx.arc(ex - 3.5, ey, 1.7, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(ex + 3.5, ey, 1.7, 0, Math.PI * 2); ctx.fill();
+  // окантовка капюшона
+  ctx.strokeStyle = light; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(hx + fx * 5, hy + 1, 11, 12.5, 0, Math.PI * 0.9, Math.PI * 2.05); ctx.stroke();
+
+  // щиты стихий
+  if (p.shield > 0) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(190,240,255,.85)'; ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++) {
+      const a0 = t * 9 + i * (Math.PI * 2 / 3);
+      ctx.beginPath(); ctx.ellipse(sx, baseY - 34, 34, 40, 0, a0, a0 + 1.5); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (p.water > 0) {
+    ctx.fillStyle = 'rgba(70,170,255,.16)';
+    ctx.strokeStyle = 'rgba(140,220,255,.8)'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.ellipse(sx, baseY - 34, 33, 42, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(190,235,255,.9)';
+    for (let i = 0; i < 6; i++) {
+      const a = t * 3 + i * Math.PI / 3;
+      ctx.beginPath();
+      ctx.arc(sx + Math.cos(a) * 30, baseY - 34 + Math.sin(a) * 38, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // имя и полоски HP / маны
+  ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = 'rgba(0,0,0,.65)';
+  ctx.fillText(p.name, sx + 1, baseY - 85);
+  ctx.fillStyle = p.id === myId ? '#ffe9a8' : '#fff';
+  ctx.fillText(p.name, sx, baseY - 86);
+  const bw = 48;
+  ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(sx - bw / 2 - 1, baseY - 82, bw + 2, 15);
+  ctx.fillStyle = '#5c1420'; ctx.fillRect(sx - bw / 2, baseY - 81, bw, 6);
+  ctx.fillStyle = p.hp > 35 ? '#e63b4e' : '#ff7b2f';
+  ctx.fillRect(sx - bw / 2, baseY - 81, bw * Math.max(0, p.hp) / 100, 6);
+  ctx.fillStyle = '#12294d'; ctx.fillRect(sx - bw / 2, baseY - 73, bw, 5);
+  ctx.fillStyle = '#3fa9ff';
+  ctx.fillRect(sx - bw / 2, baseY - 73, bw * Math.max(0, p.mana) / 100, 5);
+}
+
+// чаша с огнём на постаменте (вместо факела на стене)
+function drawFireBowl(x, y, t) {
+  const sx = isoX(x, y), sy = isoY(x, y);
+  const flick = 0.85 + Math.sin(t * 11 + x * 0.7 + y) * 0.1 + Math.sin(t * 23 + y) * 0.05;
+  ctx.save();
+  ctx.translate(sx, sy); ctx.scale(1, 0.72);
+  const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 210 * flick);
+  g.addColorStop(0, 'rgba(255,186,92,.36)');
+  g.addColorStop(0.55, 'rgba(255,146,54,.14)');
+  g.addColorStop(1, 'rgba(255,120,40,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, 0, 210 * flick, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // постамент и чаша
+  ctx.fillStyle = '#8a5f52';
+  ctx.beginPath();
+  ctx.moveTo(sx - 9, sy); ctx.lineTo(sx - 6, sy - 30); ctx.lineTo(sx + 6, sy - 30); ctx.lineTo(sx + 9, sy);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#c98d76'; ctx.fillRect(sx - 11, sy - 36, 22, 7);
+  ctx.fillStyle = '#4a3430';
+  ctx.beginPath(); ctx.ellipse(sx, sy - 38, 17, 7, 0, 0, Math.PI); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(sx, sy - 38, 17, 6, 0, 0, Math.PI * 2); ctx.fill();
+  const fg = ctx.createRadialGradient(sx, sy - 48, 1, sx, sy - 48, 30 * flick);
+  fg.addColorStop(0, 'rgba(255,246,200,.98)');
+  fg.addColorStop(0.4, 'rgba(255,176,64,.9)');
+  fg.addColorStop(1, 'rgba(255,110,30,0)');
+  ctx.fillStyle = fg;
+  ctx.beginPath(); ctx.ellipse(sx, sy - 50, 13 * flick, 22 * flick, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff8d8';
+  ctx.beginPath(); ctx.ellipse(sx, sy - 45, 5.5, 10 * flick, 0, 0, Math.PI * 2); ctx.fill();
+}
+// дерево с красной кроной (препятствие-ствол уже на сервере)
+function drawRedTree(x, y, t, big) {
+  const sx = isoX(x, y), sy = isoY(x, y);
+  const s = big ? 1.5 : 1;
+  ctx.fillStyle = 'rgba(60,30,10,.35)';
+  ctx.beginPath(); ctx.ellipse(sx + 14 * s, sy + 6, 52 * s, 20 * s, 0, 0, Math.PI * 2); ctx.fill();
+  // ствол и ветки
+  ctx.strokeStyle = '#4a2c20'; ctx.lineCap = 'round';
+  ctx.lineWidth = 13 * s;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(sx - 6 * s, sy - 52 * s, sx - 16 * s, sy - 88 * s); ctx.stroke();
+  ctx.lineWidth = 8 * s;
+  ctx.beginPath(); ctx.moveTo(sx - 8 * s, sy - 60 * s); ctx.quadraticCurveTo(sx + 22 * s, sy - 84 * s, sx + 40 * s, sy - 104 * s); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx - 12 * s, sy - 76 * s); ctx.quadraticCurveTo(sx - 40 * s, sy - 96 * s, sx - 52 * s, sy - 118 * s); ctx.stroke();
+  // крона: несколько красных «облаков» с рваным краем
+  const blobs = [[-52, -128, 46], [6, -152, 56], [52, -122, 42], [-6, -112, 44]];
+  for (const [bx, by, br] of blobs) {
+    const cx = sx + bx * s, cy = sy + by * s, r = br * s;
+    const g = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.15, cx, cy, r);
+    g.addColorStop(0, '#ff8a6b'); g.addColorStop(0.55, '#ef4b3a'); g.addColorStop(1, '#c22e2e');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    for (let i = 0; i <= 14; i++) {
+      const a = i / 14 * Math.PI * 2;
+      const rr = r * (0.88 + hash2(bx + i * 3, by) * 0.22);
+      const px = cx + Math.cos(a) * rr, py = cy + Math.sin(a) * rr * 0.82;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  // падающие лепестки
+  ctx.fillStyle = 'rgba(255,140,120,.8)';
+  for (let i = 0; i < 5; i++) {
+    const fall = ((t * 22 + hash2(x, i) * 140) % 140);
+    const px = sx + Math.sin(t * 1.4 + i * 2.2 + x) * 44 * s + (hash2(i, y) - 0.5) * 70 * s;
+    ctx.beginPath(); ctx.ellipse(px, sy - 110 * s + fall, 3.4, 2, t + i, 0, Math.PI * 2); ctx.fill();
+  }
+}
+// арка над дверным проёмом между залами
+function drawArch(x, y) {
+  const sx = isoX(x, y), sy = isoY(x, y);
+  ctx.strokeStyle = '#d9a08a'; ctx.lineWidth = 17; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(sx, sy - 96, 86, Math.PI, 0); ctx.stroke();
+  ctx.strokeStyle = '#b97a63'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.arc(sx, sy - 96, 96, Math.PI, 0); ctx.stroke();
+  ctx.beginPath(); ctx.arc(sx, sy - 96, 76, Math.PI, 0); ctx.stroke();
+  for (const side of [-86, 86]) {
+    ctx.fillStyle = '#c98d76'; ctx.fillRect(sx + side - 13, sy - 100, 26, 100);
+    ctx.fillStyle = '#e3b198'; ctx.fillRect(sx + side - 17, sy - 108, 34, 12);
+    ctx.fillStyle = '#a96f58'; ctx.fillRect(sx + side - 17, sy - 14, 34, 14);
+  }
+}
+// статуя мага на постаменте (декор двора)
+function drawStatue(x, y) {
+  const sx = isoX(x, y), sy = isoY(x, y);
+  ctx.fillStyle = 'rgba(60,30,10,.3)';
+  ctx.beginPath(); ctx.ellipse(sx + 8, sy + 4, 34, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#b98a72'; ctx.fillRect(sx - 20, sy - 34, 40, 34);
+  ctx.fillStyle = '#d9a98d'; ctx.fillRect(sx - 25, sy - 42, 50, 10);
+  ctx.fillStyle = '#cdb4a0';
+  ctx.beginPath();
+  ctx.moveTo(sx - 13, sy - 42); ctx.quadraticCurveTo(sx - 15, sy - 84, sx - 7, sy - 96);
+  ctx.quadraticCurveTo(sx, sy - 104, sx + 7, sy - 96);
+  ctx.quadraticCurveTo(sx + 15, sy - 84, sx + 13, sy - 42);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.arc(sx, sy - 104, 10, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#bfa48c'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(sx + 8, sy - 88); ctx.lineTo(sx + 24, sy - 116); ctx.stroke();
+  ctx.fillStyle = '#e8d8c4';
+  ctx.beginPath(); ctx.arc(sx + 25, sy - 119, 6, 0, Math.PI * 2); ctx.fill();
+}
+
+let lastFrame = performance.now();
+function draw(nowMs) {
+  requestAnimationFrame(draw);
+  const t = nowMs / 1000;
+  const dt = Math.min(0.05, (nowMs - lastFrame) / 1000); lastFrame = nowMs;
+  const scale = viewScale() * devicePixelRatio;
+
+  // сглаженные позиции и камера за своим магом
   const aliveIds = new Set();
+  let me = null, meShown = null;
   for (const p of latest.players) {
     aliveIds.add(p.id);
-    // интерполяция: показываемая позиция плавно догоняет серверную
     let d = shown.get(p.id);
-    if (!d) { d = { x: p.x, y: p.y }; shown.set(p.id, d); }
+    if (!d) { d = { x: p.x, y: p.y, phase: Math.random() * 6 }; shown.set(p.id, d); }
     const k = p.id === myId ? 0.45 : 0.28;
     d.x += (p.x - d.x) * k; d.y += (p.y - d.y) * k;
-
-    if (!p.alive) {
-      ctx.font = 'bold 20px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
-      if (p.id === myId) ctx.fillText(`Ты погибла. Возрождение через ${p.respawnIn}…`, ARENA.w / 2, ARENA.h / 2);
-      continue;
-    }
-    // ствол по направлению прицела
-    ctx.strokeStyle = '#111'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(d.x, d.y);
-    ctx.lineTo(d.x + Math.cos(p.aim) * 30, d.y + Math.sin(p.aim) * 30); ctx.stroke();
-    // тело
-    ctx.beginPath(); ctx.arc(d.x, d.y, 18, 0, Math.PI * 2);
-    ctx.fillStyle = p.color; ctx.fill();
-    ctx.lineWidth = p.id === myId ? 4 : 2; ctx.strokeStyle = '#fff'; ctx.stroke();
-    ctx.font = '20px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('🐱', d.x, d.y + 1);
-    // имя и HP
-    ctx.font = 'bold 14px system-ui'; ctx.fillStyle = '#fff';
-    ctx.fillText(p.name, d.x, d.y - 34);
-    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(d.x - 22, d.y - 28, 44, 6);
-    ctx.fillStyle = p.hp > 40 ? '#4ade80' : '#f87171';
-    ctx.fillRect(d.x - 22, d.y - 28, 44 * Math.max(0, p.hp) / 100, 6);
+    if (p.moving && p.alive) d.phase += dt * 11;
+    if (p.id === myId) { me = p; meShown = d; }
   }
   for (const id of shown.keys()) if (!aliveIds.has(id)) shown.delete(id);
+  if (meShown) {
+    cam.x += (isoX(meShown.x, meShown.y) - cam.x) * 0.12;
+    cam.y += (isoY(meShown.x, meShown.y) - cam.y) * 0.12;
+  }
+  updateSpellButtons(me);
 
-  ctx.fillStyle = '#fde68a';
-  for (const b of latest.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI * 2); ctx.fill(); }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // тёплый тёмный фон вокруг карты
+  const bg = ctx.createRadialGradient(cv.width/2, cv.height/2, 60, cv.width/2, cv.height/2, Math.max(cv.width, cv.height) * 0.75);
+  bg.addColorStop(0, '#4a2f22'); bg.addColorStop(1, '#1d1226');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.translate(cv.width / 2, cv.height / 2);
+  ctx.scale(scale, scale);
+  ctx.translate(-cam.x, -cam.y);
+
+  // --- пол: тёплый грунт, каменные плиты дорожек, лепестки ---
+  const TILE = 80;
+  for (let ty = 0; ty < MAP.h / TILE; ty++) {
+    for (let tx = 0; tx < MAP.w / TILE; tx++) {
+      const x = tx * TILE, y = ty * TILE, cx = x + TILE / 2;
+      const zone = MAP.zones.find(z => cx >= z.x && cx < z.x + z.w);
+      const kind = zone ? zone.kind : 'stone';
+      const h = hash2(tx, ty);
+      const checker = (tx + ty) % 2 === 0;
+      let fill;
+      if (kind === 'grass') fill = checker ? '#8a5a30' : '#7d5229';       // тёплая охра двора
+      else if (kind === 'hall') fill = checker ? '#9c6a4a' : '#8f5f42';   // зал с колоннами
+      else fill = checker ? '#96684a' : '#895c40';                        // сад
+      diamond(x, y, TILE, TILE);
+      ctx.fillStyle = fill; ctx.fill();
+      ctx.strokeStyle = 'rgba(70,40,20,.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+      // каменная плита дорожки по центральной горизонтали и у дверей
+      const onPath = Math.abs(y + TILE/2 - 600) < TILE || Math.abs(cx - 533) < TILE || Math.abs(cx - 1067) < TILE;
+      if (onPath && h > 0.25) {
+        diamond(x + 9, y + 9, TILE - 18, TILE - 18);
+        ctx.fillStyle = h > 0.6 ? '#d8b294' : '#c9a07e'; ctx.fill();
+        ctx.strokeStyle = 'rgba(110,70,45,.5)'; ctx.stroke();
+      }
+      // пятна грунта и лепестки
+      if (h > 0.55) {
+        ctx.fillStyle = 'rgba(255,150,125,.55)';
+        for (let i = 0; i < 4; i++) {
+          const px = x + hash2(tx * 7 + i, ty) * TILE, py = y + hash2(tx, ty * 7 + i) * TILE;
+          ctx.beginPath();
+          ctx.ellipse(isoX(px, py), isoY(px, py), 3.2, 1.8, hash2(i, tx) * 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (h < 0.2) {
+        ctx.fillStyle = 'rgba(60,35,18,.25)';
+        const px = x + h * 200, py = y + (0.2 - h) * 200;
+        ctx.beginPath(); ctx.ellipse(isoX(px, py), isoY(px, py), 16, 8, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      // грибы с красными шляпками кое-где
+      if (h > 0.93) {
+        const px = x + 24 + h * 30, py = y + 30;
+        const sx = isoX(px, py), sy = isoY(px, py);
+        ctx.fillStyle = '#f3e2cc'; ctx.fillRect(sx - 3, sy - 10, 6, 10);
+        ctx.fillStyle = '#e84a4a';
+        ctx.beginPath(); ctx.ellipse(sx, sy - 11, 11, 7, 0, Math.PI, 0); ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(sx - 4, sy - 14, 2, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(sx + 4, sy - 12, 1.6, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+  }
+  // круглый каменный постамент в центре двора
+  ctx.fillStyle = 'rgba(90,55,35,.55)';
+  ctx.beginPath(); ctx.ellipse(isoX(800, 600), isoY(800, 600), 120, 62, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(220,180,150,.5)'; ctx.lineWidth = 3; ctx.stroke();
+  // граница карты
+  diamond(0, 0, MAP.w, MAP.h);
+  ctx.strokeStyle = '#5a3a28'; ctx.lineWidth = 10; ctx.stroke();
+
+  // --- сущности по глубине (x+y): стены, колонны, деревья, стенки, маги ---
+  const drawables = [];
+  for (const w of MAP.walls) drawables.push({ depth: w.x + w.w + w.y + w.h, wall: w });
+  for (const w of latest.earthWalls || []) drawables.push({ depth: w.x + w.y + 28, earth: w });
+  for (const p of latest.players) if (p.alive) drawables.push({ depth: shown.get(p.id).x + shown.get(p.id).y, player: p });
+  drawables.push({ depth: 800 + 430, statue: true });
+  drawables.sort((a, b) => a.depth - b.depth);
+
+  // чаши огня и арки — под сущностями свет, сами чаши по глубине ниже
+  for (const [tx, ty] of TORCHES) drawFireBowl(tx, ty, t);
+
+  for (const item of drawables) {
+    if (item.statue) { drawStatue(800, 430); continue; }
+    if (item.earth) {
+      const w = item.earth, hpFrac = Math.max(0, w.hp / w.maxHp);
+      const hgt = 34 + hpFrac * 34;
+      drawBox(w.x - 28, w.y - 28, 56, 56, hgt, '#9a7a5c', '#6e5138', '#82644a');
+      stoneLines(w.x - 28, w.y - 28, 56, 56, hgt);
+      // трещины по мере разрушения
+      if (hpFrac < 0.99) {
+        ctx.strokeStyle = 'rgba(30,18,10,.8)'; ctx.lineWidth = 2;
+        const sx = isoX(w.x, w.y + 28), sy = isoY(w.x, w.y + 28);
+        ctx.beginPath();
+        ctx.moveTo(sx - 8, sy - hgt + 6); ctx.lineTo(sx - 2, sy - hgt * 0.55); ctx.lineTo(sx - 10, sy - hgt * 0.3);
+        if (hpFrac < 0.5) { ctx.moveTo(sx + 12, sy - hgt + 10); ctx.lineTo(sx + 6, sy - hgt * 0.5); ctx.lineTo(sx + 14, sy - 8); }
+        ctx.stroke();
+      }
+      // полоска HP стенки
+      const sx = isoX(w.x, w.y), sy = isoY(w.x, w.y) - hgt - 34;
+      ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(sx - 21, sy, 42, 6);
+      ctx.fillStyle = '#d8a860'; ctx.fillRect(sx - 20, sy + 1, 40 * hpFrac, 4);
+      continue;
+    }
+    if (item.player) { drawMage(item.player, shown.get(item.player.id), t); continue; }
+    const w = item.wall;
+    if (w.w === 36 && w.h === 36) { drawRedTree(w.x + 18, w.y + 18, t, false); continue; }
+    if (w.w === 56 && w.h === 56) {
+      if (w.x === 140 && w.y === 240) { drawRedTree(w.x + 28, w.y + 28, t, true); continue; } // большое дерево сада
+      // розовато-песочная колонна с капителью
+      drawBox(w.x - 6, w.y - 6, 68, 68, 16, '#c98d76', '#8a5a48', '#a96f58');
+      drawBox(w.x + 6, w.y + 6, 44, 44, 128, '#e3b198', '#b97a63', '#cd9276');
+      drawBox(w.x - 4, w.y - 4, 64, 64, 140, '#eec3a8', '#c98d76', '#dda186');
+      continue;
+    }
+    // стена зала: розовато-песочный камень, балюстрада сверху
+    drawBox(w.x, w.y, w.w, w.h, 78, '#d9a98d', '#96604c', '#b57a5e');
+    stoneLines(w.x, w.y, w.w, w.h, 78);
+    drawBox(w.x - 3, w.y - 3, w.w + 6, w.h + 6, 88, '#e8bfa4', '#a96f58', '#c98d76');
+  }
+  // арки над проходами между залами
+  drawArch(533, 600);
+  drawArch(1067, 600);
+
+  // --- огненные шары со свечением и хвостом частиц ---
+  for (const b of latest.balls) {
+    const sx = isoX(b.x, b.y), sy = isoY(b.x, b.y) - 34;
+    if (Math.random() < 0.85) {
+      addParticle(b.x, b.y, (Math.random() - 0.5) * 40, (Math.random() - 0.5) * 40, 30,
+        0.38, 5, ['#ffb347', '#ff7b2f', '#ffe08a'][(Math.random() * 3) | 0], 60);
+      particles[particles.length - 1].z = 34;
+    }
+    const g = ctx.createRadialGradient(sx, sy, 1, sx, sy, 34);
+    g.addColorStop(0, 'rgba(255,250,220,1)');
+    g.addColorStop(0.3, 'rgba(255,176,64,.95)');
+    g.addColorStop(0.65, 'rgba(255,100,30,.55)');
+    g.addColorStop(1, 'rgba(255,80,20,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(sx, sy, 34, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fff3c4';
+    ctx.beginPath(); ctx.arc(sx, sy, 8, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // --- частицы ---
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const pt = particles[i];
+    pt.life -= dt;
+    if (pt.life <= 0) { particles.splice(i, 1); continue; }
+    pt.x += pt.vx * dt; pt.y += pt.vy * dt;
+    pt.vz += pt.grav * dt; pt.z = Math.max(2, pt.z + pt.vz * dt);
+    const a = Math.max(0, pt.life / pt.maxLife);
+    ctx.globalAlpha = a * 0.9;
+    ctx.fillStyle = pt.color;
+    ctx.beginPath();
+    ctx.arc(isoX(pt.x, pt.y), isoY(pt.x, pt.y) - pt.z, pt.size * (0.5 + a * 0.7), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+
+  // --- экранные эффекты: тёплая виньетка ---
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const vg = ctx.createRadialGradient(cv.width/2, cv.height/2, Math.min(cv.width, cv.height) * 0.42,
+                                      cv.width/2, cv.height/2, Math.max(cv.width, cv.height) * 0.78);
+  vg.addColorStop(0, 'rgba(0,0,0,0)');
+  vg.addColorStop(1, 'rgba(24,10,26,.55)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, cv.width, cv.height);
+
+  if (me && !me.alive) {
+    ctx.font = `bold ${Math.round(26 * devicePixelRatio)}px system-ui`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,0,0,.6)';
+    ctx.fillText(`Ты погибла. Возрождение через ${me.respawnIn}…`, cv.width/2 + 2, cv.height/2 + 2);
+    ctx.fillStyle = '#ffe9a8';
+    ctx.fillText(`Ты погибла. Возрождение через ${me.respawnIn}…`, cv.width/2, cv.height/2);
+  }
 }
-draw();
+requestAnimationFrame(draw);
 </script>
 </body>
 </html>
