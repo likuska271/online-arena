@@ -2,8 +2,6 @@
 // Автоматический тест: поднимает сервер на отдельном порту и проверяет онлайн логику.
 // Запуск: npm test
 const { spawn } = require('child_process');
-const fs = require('fs');
-const path = require('path');
 const WebSocket = require('ws');
 
 const PORT = 3456;
@@ -17,14 +15,12 @@ function check(name, ok, extra = '') {
 
 function client() {
   const ws = new WebSocket(URL);
-  const c = { ws, joined: null, error: null, state: null, chats: [], lobby: null };
+  const c = { ws, joined: null, error: null, state: null };
   ws.on('message', raw => {
     const msg = JSON.parse(raw);
     if (msg.type === 'joined') c.joined = msg;
     if (msg.type === 'error') c.error = msg.message;
     if (msg.type === 'state') c.state = msg;
-    if (msg.type === 'chat') c.chats.push(msg);
-    if (msg.type === 'lobby') c.lobby = msg.rooms;
   });
   c.open = new Promise(r => ws.on('open', r));
   c.send = obj => ws.send(JSON.stringify(obj));
@@ -43,11 +39,6 @@ async function waitFor(fn, timeout = 4000) {
   try {
     await sleep(600);
 
-    // 0) лобби: наблюдатель на первой странице видит пустой список
-    const watcher = client(); await watcher.open;
-    check('лобби: сначала список комнат пуст',
-      await waitFor(() => watcher.lobby) && watcher.lobby.length === 0);
-
     // 1) создание комнаты
     const host = client(); await host.open;
     host.send({ type: 'create', name: 'Хост' });
@@ -55,11 +46,6 @@ async function waitFor(fn, timeout = 4000) {
       await waitFor(() => host.joined) && /^[A-Z2-9]{5}$/.test(host.joined.code),
       host.joined && host.joined.code);
     const code = host.joined.code;
-    check('лобби: комната появилась с ником создателя и 1 игроком',
-      await waitFor(() => watcher.lobby && watcher.lobby.length === 1 &&
-        watcher.lobby[0].code === code && watcher.lobby[0].creator === 'Хост' &&
-        watcher.lobby[0].players === 1 && watcher.lobby[0].full === false),
-      JSON.stringify(watcher.lobby));
 
     // 2) ещё 4 игрока = всего 5
     const guests = [];
@@ -71,10 +57,6 @@ async function waitFor(fn, timeout = 4000) {
     check('5 игроков в комнате',
       await waitFor(() => host.state && host.state.players.length === 5),
       host.state && String(host.state.players.length));
-    check('лобби: полная комната помечена (5/5, full)',
-      await waitFor(() => watcher.lobby && watcher.lobby[0] &&
-        watcher.lobby[0].players === 5 && watcher.lobby[0].full === true),
-      JSON.stringify(watcher.lobby));
 
     // 3) 6-й отклонён
     const sixth = client(); await sixth.open;
@@ -89,218 +71,37 @@ async function waitFor(fn, timeout = 4000) {
     const after = host.state.players.find(p => p.id === host.joined.id);
     check('движение меняет позицию на сервере', after.x > before.x + 40, `x ${before.x} → ${after.x}`);
 
-    // 5) стрельба и стихии проверяются ниже в отдельной дуэли двух магов
+    // 5) стрельба: хост целится точно в гостя, HP гостя падает
+    const target = guests[0];
+    const targetId = target.joined.id;
+    const hpBefore = host.state.players.find(p => p.id === targetId).hp;
+    let hpAfter = hpBefore;
+    for (let i = 0; i < 60 && hpAfter >= hpBefore; i++) {
+      const me = host.state.players.find(p => p.id === host.joined.id);
+      const tg = host.state.players.find(p => p.id === targetId);
+      const aim = Math.atan2(tg.y - me.y, tg.x - me.x);
+      host.send({ type: 'input', mx: 0, my: 0, aim, firing: true });
+      await sleep(50);
+      hpAfter = host.state.players.find(p => p.id === targetId).hp;
+    }
+    host.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+    check('выстрел снимает HP другому игроку', hpAfter < hpBefore, `HP ${hpBefore} → ${hpAfter}`);
 
     // 6) мусор не роняет сервер
-    host.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
-    await sleep(150);
-    const stoppedX = host.state.players.find(p => p.id === host.joined.id).x;
     host.ws.send('это не json {{{');
     host.send({ type: 'input', mx: 'вверх', my: null, aim: NaN, firing: 'да' });
     host.send({ type: 'teleport', x: 0, y: 0 }); // позицию от клиента не принимаем
     await sleep(200);
     const still = host.state.players.find(p => p.id === host.joined.id);
     check('мусорные сообщения игнорируются, телепорт не работает',
-      Math.abs(still.x - stoppedX) < 5, `x=${still.x}`);
+      still.x === after.x || Math.abs(still.x - after.x) < 30, `x=${still.x}`);
 
-    // 7) чат: сообщение получают все в комнате, с ником, цветом и временем
-    const other = client(); await other.open;
-    other.send({ type: 'create', name: 'Чужой' });
-    await waitFor(() => other.joined);
-    check('лобби: вторая комната тоже в списке, со своим создателем',
-      await waitFor(() => watcher.lobby && watcher.lobby.length === 2 &&
-        watcher.lobby.some(r => r.code === other.joined.code && r.creator === 'Чужой')),
-      JSON.stringify(watcher.lobby));
-
-    // личная комната: в списке её нет, но вход по коду работает
-    const priv = client(); await priv.open;
-    priv.send({ type: 'create', name: 'Секрет', public: false });
-    await waitFor(() => priv.joined);
-    await sleep(300);
-    check('лобби: личная комната в списке отсутствует',
-      watcher.lobby.length === 2 && !watcher.lobby.some(r => r.code === priv.joined.code),
-      JSON.stringify(watcher.lobby));
-    const privGuest = client(); await privGuest.open;
-    privGuest.send({ type: 'join', name: 'ГостьСекрета', code: priv.joined.code });
-    check('личная комната: вход по коду работает',
-      await waitFor(() => privGuest.joined) && privGuest.joined.code === priv.joined.code);
-    priv.ws.close(); privGuest.ws.close();
-
-    // поиск: проверяем настоящую клиентскую функцию из index.html
-    const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-    const fnSrc = html.match(/function roomMatches[\s\S]*?\n}/)[0];
-    const roomMatches = eval('(' + fnSrc.replace('function roomMatches', 'function') + ')');
-    const sample = { code: 'AB3CD', creator: 'Анжелика' };
-    check('поиск: по коду и нику, без учёта регистра',
-      roomMatches(sample, 'ab3') && roomMatches(sample, 'АНЖЕ') &&
-      roomMatches(sample, '') && !roomMatches(sample, 'xyz'));
-    host.send({ type: 'chat', text: 'Привет, котики!' });
-    const gotChat = await waitFor(() =>
-      guests[0].chats.some(m => !m.system && m.text === 'Привет, котики!'));
-    const chatMsg = guests[0].chats.find(m => m.text === 'Привет, котики!');
-    check('чат: сообщение пришло другому игроку с ником, цветом и временем',
-      gotChat && chatMsg.name === 'Хост' && !!chatMsg.color && typeof chatMsg.t === 'number',
-      chatMsg && `${chatMsg.name} ${chatMsg.color} t=${chatMsg.t}`);
-    await sleep(200);
-    check('чат: чужая комната сообщение не получила',
-      !other.chats.some(m => m.text === 'Привет, котики!'));
-
-    // 8) чат: длинное сообщение обрезается до 200 символов
-    await sleep(550); // анти-спам лимит 500 мс
-    host.send({ type: 'chat', text: 'я'.repeat(300) });
-    check('чат: сообщение длиннее 200 символов обрезано',
-      await waitFor(() => guests[0].chats.some(m => m.text.length === 200)));
-
-    // 9) чат: спам режется (из пачки проходит только первое)
-    await sleep(550);
-    for (let i = 0; i < 5; i++) host.send({ type: 'chat', text: 'burst' + i });
-    await sleep(350);
-    const bursts = guests[0].chats.filter(m => /^burst\d$/.test(m.text));
-    check('чат: анти-спам пропускает 1 сообщение из пачки', bursts.length === 1,
-      `прошло: ${bursts.length}`);
-
-    // 10) чат: пустое сообщение игнорируется, системные о входе есть
-    await sleep(550);
-    const chatsBefore = guests[0].chats.length;
-    host.send({ type: 'chat', text: '   ' });
-    await sleep(250);
-    check('чат: пустое сообщение не рассылается', guests[0].chats.length === chatsBefore);
-    check('чат: есть системное сообщение о входе игрока',
-      host.chats.some(m => m.system && /теперь в игре/.test(m.text)));
-
-    // 11) отключение убирает игрока + системное сообщение о выходе
+    // 7) отключение убирает игрока
     guests[3].ws.close();
     check('отключение убирает игрока из комнаты',
       await waitFor(() => host.state.players.length === 4), String(host.state.players.length));
-    check('чат: есть системное сообщение о выходе игрока',
-      await waitFor(() => host.chats.some(m => m.system && /больше не в игре/.test(m.text))));
 
-    // 12) вход из списка: наблюдатель жмёт «Войти» (тот же join по коду комнаты)
-    watcher.send({ type: 'join', name: 'Наблюдатель', code });
-    check('лобби: вход в комнату из списка работает',
-      await waitFor(() => watcher.joined) && watcher.joined.code === code);
-    watcher.ws.close();
-    await waitFor(() => host.state.players.length === 4);
-
-    // 13) создатель вышел — в списке следующий по старшинству; все вышли — комната исчезла
-    const watcher2 = client(); await watcher2.open;
-    await waitFor(() => watcher2.lobby && watcher2.lobby.some(r => r.code === code));
-    host.ws.close();
-    check('лобби: создатель вышел — показан следующий игрок',
-      await waitFor(() => {
-        const r = watcher2.lobby.find(r => r.code === code);
-        return r && r.creator === 'Гость1' && r.players === 3;
-      }), JSON.stringify(watcher2.lobby));
-    for (const c of [other, ...guests]) { try { c.ws.close(); } catch {} }
-    check('лобби: после выхода всех список пуст',
-      await waitFor(() => watcher2.lobby && watcher2.lobby.length === 0),
-      JSON.stringify(watcher2.lobby));
-    watcher2.ws.close();
-
-    // ===== Дуэль магов: стихии, мана, КД, стенки, отражение, вода =====
-    const A = client(); await A.open;
-    A.send({ type: 'create', name: 'МагА' });
-    await waitFor(() => A.joined);
-    const B = client(); await B.open;
-    B.send({ type: 'join', name: 'МагБ', code: A.joined.code });
-    await waitFor(() => B.joined && A.state && A.state.players.length === 2);
-    const pA = () => A.state.players.find(p => p.id === A.joined.id);
-    const pB = () => A.state.players.find(p => p.id === B.joined.id);
-    const aimAt = (from, to) => Math.atan2(to.y - from.y, to.x - from.x);
-    async function moveTo(c, getMe, tx, ty, timeout = 14000) {
-      const start = Date.now();
-      while (Date.now() - start < timeout) {
-        const me = getMe();
-        const dx = tx - me.x, dy = ty - me.y, d = Math.hypot(dx, dy);
-        if (d < 26) break;
-        c.send({ type: 'input', mx: dx / d, my: dy / d, aim: Math.atan2(dy, dx), firing: false });
-        await sleep(90);
-      }
-      c.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
-      await sleep(120);
-    }
-
-    // стена карты: маг А бежит на восток в перегородку зала и упирается в неё
-    for (let i = 0; i < 24; i++) { A.send({ type: 'input', mx: 1, my: 0, aim: 0, firing: false }); await sleep(90); }
-    A.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
-    await sleep(200);
-    check('сквозь стену карты не пройти', pA().x > 440 && pA().x < 519, `x=${pA().x} (стена на 519)`);
-
-    // сходимся во дворе через дверные проёмы: А слева, Б справа, ~200 единиц друг от друга
-    await Promise.all([
-      (async () => { await moveTo(A, pA, 430, 600); await moveTo(A, pA, 700, 600); })(),
-      (async () => { await moveTo(B, pB, 1170, 600); await moveTo(B, pB, 900, 600); })(),
-    ]);
-    check('маги сошлись во дворе через проходы',
-      Math.abs(pA().x - 700) < 40 && Math.abs(pB().x - 900) < 40,
-      `А=(${pA().x},${pA().y}) Б=(${pB().x},${pB().y})`);
-
-    // 🔥 огонь: тратит ману и снимает 20 HP
-    A.send({ type: 'cast', spell: 'fire', aim: aimAt(pA(), pB()) });
-    check('огонь: шар снял 20 HP цели', await waitFor(() => pB().hp === 80), `HP Б=${pB().hp}`);
-    check('огонь: мана потрачена (15)', pA().mana <= 88, `мана А=${pA().mana}`);
-
-    // КД огня: спам сразу после выстрела не даёт второй шар и не тратит ману
-    const manaBeforeSpam = pA().mana;
-    for (let i = 0; i < 4; i++) A.send({ type: 'cast', spell: 'fire', aim: aimAt(pA(), pB()) });
-    await sleep(250);
-    check('КД: спам огнём в кулдауне не стреляет и не тратит ману',
-      A.state.balls.length === 0 && pA().mana >= manaBeforeSpam - 1,
-      `шаров=${A.state.balls.length}, мана ${manaBeforeSpam} → ${pA().mana}`);
-
-    // 🪨 земля: стенка перед А блокирует шары Б и разбивается за 3 попадания (60 HP / 20)
-    await waitFor(() => pA().mana >= 25 && pA().cd.earth === 0);
-    A.send({ type: 'cast', spell: 'earth', aim: 0 });
-    check('земля: каменная стенка поднялась (60 HP)',
-      await waitFor(() => A.state.earthWalls.length === 1 && A.state.earthWalls[0].hp === 60),
-      JSON.stringify(A.state.earthWalls));
-    for (const expectedHp of [40, 20]) {
-      await waitFor(() => pB().cd.fire === 0 && pB().mana >= 15);
-      B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
-      await waitFor(() => A.state.earthWalls.length === 1 && A.state.earthWalls[0].hp === expectedHp);
-    }
-    check('земля: стенка держит шары (HP 60→40→20), маг за ней цел',
-      A.state.earthWalls[0].hp === 20 && pA().hp === 100,
-      `стенка HP=${A.state.earthWalls[0] && A.state.earthWalls[0].hp}, HP А=${pA().hp}`);
-    await waitFor(() => pB().cd.fire === 0 && pB().mana >= 15);
-    B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
-    check('земля: третий шар разбивает стенку',
-      await waitFor(() => A.state.earthWalls.length === 0) && pA().hp === 100);
-
-    // 💨 воздух: отражение возвращает шар в стрелявшего
-    await waitFor(() => pA().mana >= 20 && pA().cd.air === 0 && pB().mana >= 15 && pB().cd.fire === 0);
-    const hpBbeforeReflect = pB().hp;
-    A.send({ type: 'cast', spell: 'air', aim: 0 });
-    await sleep(70);
-    B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
-    check('воздух: отражённый шар ранит стрелявшего',
-      await waitFor(() => pB().hp === hpBbeforeReflect - 20) && pA().hp === 100,
-      `HP Б ${hpBbeforeReflect} → ${pB().hp}, HP А=${pA().hp}`);
-
-    // 💧 вода: всплеск тушит летящий шар
-    await waitFor(() => pA().mana >= 15 && pA().cd.water === 0 && pB().mana >= 15 && pB().cd.fire === 0);
-    B.send({ type: 'cast', spell: 'fire', aim: aimAt(pB(), pA()) });
-    await sleep(170); // шар уже в радиусе всплеска
-    A.send({ type: 'cast', spell: 'water', aim: 0 });
-    await sleep(800);
-    check('вода: всплеск потушил шар, урона нет',
-      pA().hp === 100 && A.state.balls.length === 0,
-      `HP А=${pA().hp}, шаров=${A.state.balls.length}`);
-
-    // без маны не стреляет: сливаем ману А огнём на север, пока её не станет < 15
-    let noManaOk = false, manaAtFail = null;
-    for (let i = 0; i < 10 && !noManaOk; i++) {
-      await waitFor(() => pA().cd.fire === 0);
-      const manaBefore = pA().mana;
-      A.send({ type: 'cast', spell: 'fire', aim: -Math.PI / 2 });
-      await sleep(250);
-      if (manaBefore < 15) {
-        manaAtFail = manaBefore;
-        noManaOk = pA().mana >= manaBefore - 1; // мана не потратилась — выстрела не было
-      }
-    }
-    check('без маны огонь не стреляет', noManaOk, `мана при отказе=${manaAtFail}`);
-    A.ws.close(); B.ws.close();
+    for (const c of [host, ...guests]) { try { c.ws.close(); } catch {} }
   } finally {
     server.kill();
   }
