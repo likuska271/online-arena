@@ -151,7 +151,7 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
 /* Death / spectator / game over plates */
 #centerPlate{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);z-index:28;padding:18px 22px;text-align:center;max-width:min(440px,92vw)}
 #centerPlate h2{margin:0 0 8px;font-size:26px;font-weight:900}
-#centerPlate p{margin:0 0 12px;color:#e2e8f0;font-size:15px;line-height:1.45}
+#centerPlate p{margin:0 0 12px;color:#e2e8f0;font-size:15px;line-height:1.45;white-space:pre-line}
 .plate-btns{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .plate-btns .primary-btn{width:auto;min-height:48px;font-size:15px;padding:12px 18px}
 .final-table{margin:0 0 14px;text-align:left}
@@ -254,11 +254,11 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
 <div id="lobbyScreen" class="overlay-screen">
   <div class="glass modal-card">
     <div class="lobby-top">
-      <span class="badge-tag" id="lblBadge">🐉 Онлайн-аркада · до 5 драконов</span>
+      <span class="badge-tag" id="lblBadge">🐉 До 5 драконов</span>
       <button id="btnLangLobby" type="button" class="glass lang-btn" aria-label="Language / Язык">🌐 RU</button>
     </div>
     <h1 class="game-title" id="lblTitle">Небесный Дракончик</h1>
-    <p class="game-desc" id="lblDesc">Летайте вместе в одном небе: пикируйте, скользите у земли ради комбо, ловите мясо и бейте рекорды высоты!</p>
+    <p class="game-desc" id="lblDesc">Пикируй для разгона, скользи у земли, лови мясо 🍖</p>
 
     <label class="field-label" for="nameInput" id="lblName">Твой ник</label>
     <input id="nameInput" class="text-input" maxlength="16" placeholder="Например, Лика" autocomplete="off">
@@ -269,7 +269,7 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
     <label class="public-row" for="publicCheck">
       <input type="checkbox" id="publicCheck" checked>
       <span><b id="lblPublicTitle">Свободная комната — видна в списке</b>
-      <span id="lblPublicHint">Сними галочку — будет личная комната: войти можно только по коду.</span></span>
+      <span id="lblPublicHint">Сними галочку — вход только по коду.</span></span>
     </label>
 
     <button id="btnCreate" type="button" class="primary-btn">🔥 Создать комнату</button>
@@ -281,13 +281,13 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
     </div>
 
     <label class="field-label" for="searchInput" id="lblOpenRooms">Открытые комнаты</label>
-    <input id="searchInput" class="text-input" placeholder="Поиск по коду или нику создателя…" autocomplete="off" style="margin-bottom:8px">
+    <input id="searchInput" class="text-input" placeholder="Поиск комнаты…" autocomplete="off" style="margin-bottom:8px">
     <div id="roomList"></div>
     <div id="lobbyEmpty">Подключаюсь к списку комнат…</div>
 
     <p id="connStatus"></p>
     <p id="lobbyError"></p>
-    <p class="tips" id="lblTips">Управление: ↺ ↻ или ← → / A D — угол, «Прижать крылья» или пробел / ↓ — пике и разгон. Чат — кнопка 💬 или Enter.</p>
+    <p class="tips" id="lblTips">↺ ↻ / ← → — наклон · Пробел — пике</p>
   </div>
 </div>
 
@@ -296,15 +296,15 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
 
 // ================= ЯЗЫК / LANGUAGE =================
 const STR = {
- ru:{title:'Небесный Дракончик — онлайн',badge:'🐉 Онлайн-аркада · до 5 драконов',gameTitle:'Небесный Дракончик',
-  desc:'Летайте вместе в одном небе: пикируйте, скользите у земли ради комбо, ловите мясо и бейте рекорды высоты!',
+ ru:{title:'Небесный Дракончик — онлайн',badge:'🐉 До 5 драконов',gameTitle:'Небесный Дракончик',
+  desc:'Пикируй для разгона, скользи у земли, лови мясо 🍖',
   name:'Твой ник',namePh:'Например, Лика',skin:'🎨 Скин дракона',
   publicTitle:'Свободная комната — видна в списке',privateTitle:'Личная комната — только по коду',
-  publicHint:'Сними галочку — будет личная комната: войти можно только по коду.',
-  privateHint:'Комната не видна в списке. Поделись кодом или ссылкой с друзьями!',
+  publicHint:'Сними галочку — вход только по коду.',
+  privateHint:'Вход только по коду или ссылке.',
   create:'🔥 Создать комнату',joinCode:'Войти по коду',codePh:'КОД',join:'Войти',full:'Полная',
-  openRooms:'Открытые комнаты',searchPh:'Поиск по коду или нику создателя…',
-  tips:'Управление: ↺ ↻ или ← → / A D — угол, «Прижать крылья» или пробел / ↓ — пике и разгон. Чат — кнопка 💬 или Enter.',
+  openRooms:'Открытые комнаты',searchPh:'Поиск комнаты…',
+  tips:'↺ ↻ / ← → — наклон · Пробел — пике',
   connecting:'Подключаюсь…',waking:'Сервер просыпается… подожди чуть-чуть ☕',connected:'Подключено ✓',
   reconnecting:'Соединение потеряно, переподключаюсь…',wakingRetry:'Сервер просыпается… переподключаюсь ☕',
   roomsLoading:'Подключаюсь к списку комнат…',roomsEmpty:'Открытых комнат пока нет — создай первую! 🐉',
@@ -316,19 +316,22 @@ const STR = {
   chatTitle:'💬 Чат комнаты',chatPh:'Сообщение…',tuck1:'Прижать',tuck2:'крылья',
   sound:'Звук',chat:'Чат',steerUp:'Наклон вверх',steerDown:'Наклон вниз',tuckLabel:'Прижать крылья',
   deadTitle:'💀 Дракончик упал!',deadText:(l,s)=>'Жизней осталось: '+l+'. Возрождение через '+s+' с…',
-  spectatorTitle:'👀 Ты зритель',spectatorText:'Жизни кончились — смотри, как летают остальные, или начни новую игру!',
-  gameOverTitle:'🏁 Игра окончена!',gameOverText:'Все дракончики выбыли. Итоги комнаты:',
-  inRoom:(c)=>'Ты в комнате '+c+'. Поделись кодом с друзьями! 🐉',
-  flyText:'Полетели! Лови мясо! 🍖',you:'ты',collapse:'Свернуть',expand:'Развернуть',skinGroup:'Скин дракона',genericError:'Что-то пошло не так 😢'},
- en:{title:'Sky Dragon — online',badge:'🐉 Online arcade · up to 5 dragons',gameTitle:'Sky Dragon',
-  desc:'Fly together in one sky: dive, skim the ground for combos, catch meat and break altitude records!',
+  spectatorTitle:'👀 Ты зритель',spectatorText:'Жизни кончились — ждём остальных 👀',
+  gameOverTitle:'🏁 Игра окончена!',
+  winnerText:(name,score)=>'🏆 Победитель: '+name+' · '+score+' очков',
+  drawText:(names,score)=>'🤝 Ничья: '+names+' · '+score+' очков',
+  gameOverText:(s)=>'Итоги ниже. Счёт сбросится, новая игра через '+s+' с',
+  inRoom:(c)=>'Комната '+c+' 🐉',
+  flyText:'Полетели! 🍖',you:'ты',collapse:'Свернуть',expand:'Развернуть',skinGroup:'Скин дракона',genericError:'Что-то пошло не так 😢'},
+ en:{title:'Sky Dragon — online',badge:'🐉 Up to 5 dragons',gameTitle:'Sky Dragon',
+  desc:'Dive to speed up, skim the ground, catch meat 🍖',
   name:'Your nickname',namePh:'For example, Lika',skin:'🎨 Dragon skin',
   publicTitle:'Open room — visible in the list',privateTitle:'Private room — code only',
-  publicHint:'Uncheck it for a private room: friends can join only with the code.',
-  privateHint:'This room is hidden from the list. Share the code or link with friends!',
+  publicHint:'Uncheck it — code-only entry.',
+  privateHint:'Entry by code or link only.',
   create:'🔥 Create room',joinCode:'Join with a code',codePh:'CODE',join:'Join',full:'Full',
-  openRooms:'Open rooms',searchPh:'Search by code or creator nickname…',
-  tips:'Controls: ↺ ↻ or ← → / A D to tilt, “Tuck wings” or Space / ↓ to dive and speed up. Chat — 💬 button or Enter.',
+  openRooms:'Open rooms',searchPh:'Search rooms…',
+  tips:'↺ ↻ / ← → — tilt · Space — dive',
   connecting:'Connecting…',waking:'Server is waking up… hang on ☕',connected:'Connected ✓',
   reconnecting:'Connection lost, reconnecting…',wakingRetry:'Server is waking up… reconnecting ☕',
   roomsLoading:'Connecting to the room list…',roomsEmpty:'No open rooms yet — create the first one! 🐉',
@@ -340,10 +343,13 @@ const STR = {
   chatTitle:'💬 Room chat',chatPh:'Message…',tuck1:'Tuck',tuck2:'wings',
   sound:'Sound',chat:'Chat',steerUp:'Tilt up',steerDown:'Tilt down',tuckLabel:'Tuck wings',
   deadTitle:'💀 Your dragon went down!',deadText:(l,s)=>'Lives left: '+l+'. Respawning in '+s+'s…',
-  spectatorTitle:'👀 You are spectating',spectatorText:'No lives left — watch the others fly, or start a new game!',
-  gameOverTitle:'🏁 Game over!',gameOverText:'All dragons are out. Room results:',
-  inRoom:(c)=>'You are in room '+c+'. Share the code with friends! 🐉',
-  flyText:'Off we go! Catch the meat! 🍖',you:'you',collapse:'Collapse',expand:'Expand',skinGroup:'Dragon skin',genericError:'Something went wrong 😢'}
+  spectatorTitle:'👀 You are spectating',spectatorText:'No lives left — waiting for the others 👀',
+  gameOverTitle:'🏁 Game over!',
+  winnerText:(name,score)=>'🏆 Winner: '+name+' · '+score+' pts',
+  drawText:(names,score)=>'🤝 Draw: '+names+' · '+score+' pts',
+  gameOverText:(s)=>'Results below. Score resets, new game in '+s+'s',
+  inRoom:(c)=>'Room '+c+' 🐉',
+  flyText:'Off we go! 🍖',you:'you',collapse:'Collapse',expand:'Expand',skinGroup:'Dragon skin',genericError:'Something went wrong 😢'}
 };
 const SKIN_NAMES_EN = {fire:'Fire',ice:'Ice',emerald:'Emerald',cosmic:'Cosmic',pink:'Pink',obsidian:'Black & Gold'};
 let lang = 'ru';
@@ -661,7 +667,28 @@ function addFloatingText(x,y,text,color,scale,textEn) {
     const bonus = String(text).match(/\+\s*\d+/);
     en = bonus ? '✨ ' + bonus[0].replace(/\s+/g, '') : '✨';
   }
-  floatingTexts.push({x,y,text:String(text),textEn:en,color:color||'#ffffff',scale:scale||1,vy:-65,life:1.25,maxLife:1.25});
+  // Удар о дерево — всегда ярко-красный, каким бы путём надпись ни пришла
+  // (код события, старый сервер без кода, клиентский переводчик).
+  const both = String(text) + ' ' + String(en || '');
+  if (/(дерево|tree)/i.test(both) && /-\s*\d+\s*hp/i.test(both)) color = '#ff2d2d';
+  // Одновременные надписи (сальто + чистый выход и т.п.) не накладываем
+  // кашей: каждая следующая рядом с недавними встаёт строкой выше и
+  // появляется с маленькой задержкой. Шаг строки — ~24 экранных px.
+  const gap = 24 / Math.max(camera.zoom, 0.15);
+  let lane = 0;
+  for (const f of floatingTexts) {
+    if (Math.abs(f.x - x) < 320 && f.life > f.maxLife - 0.85) lane++;
+  }
+  let yy = y;
+  for (let guard = 0; guard < 8; guard++) {
+    const clash = floatingTexts.find(f =>
+      Math.abs(f.x - x) < 320 && Math.abs(f.y - yy) < gap * 0.92);
+    if (!clash) break;
+    yy = clash.y - gap;
+  }
+  floatingTexts.push({x, y: yy, text:String(text), textEn:en, color:color||'#ffffff',
+    scale:scale||1, vy:-65, life:1.25, maxLife:1.25,
+    delay: Math.min(lane, 3) * 0.12, age: 0});
   if (floatingTexts.length > 24) floatingTexts.shift();
 }
 function spawnParticles(x,y,count,color,speedMin,speedMax,life,size) {
@@ -986,7 +1013,9 @@ function stepPred(dt) {
     pred.vy += (dirY*cur - pred.vy)*align;
     const lift = Math.min(pred.vx*0.55,340)*(1-pred.tuckAmount);
     pred.vy -= lift*dt;
-    const drag = 0.22*(1-pred.tuckAmount*0.6);
+    // На подъёме сопротивление воздуха меньше (0,10 вместо 0,22): разгон
+    // после пике сохраняется дольше, скорость не тает сразу в наборе высоты.
+    const drag = (pred.vy < 0 ? 0.10 : 0.22)*(1-pred.tuckAmount*0.6);
     pred.vx *= (1-drag*dt); pred.vy *= (1-drag*dt);
   }
   if (pred.vx < 195) pred.vx += (195-pred.vx)*3.0*dt;
@@ -1104,15 +1133,21 @@ function handleEvent(ev, players) {
   let color = skin.particle, count = 14;
   if (/meat|eat|heal|food/.test(kind)) { color='#4ade80'; if(mine) sound.playMeatEat(serverSelf?serverSelf.combo||1:1); }
   else if (/ring|wind|boost|flow/.test(kind)) { color='#38bdf8'; if(mine) sound.playWindRing(); }
-  else if (/bomb|explos/.test(kind)) { color='#f97316'; count=30; if(mine){sound.playExplosion();triggerShake(3,0.18);} }
+  else if (/bomb|explos/.test(kind)) { color='#ff3b30'; count=30; if(mine){sound.playExplosion();triggerShake(3,0.18);} }
   else if (/treeclear|canopy/.test(kind)) { color='#fde047'; count=18; if(mine) sound.playWindRing(); }
-  else if (/tree/.test(kind)) { color='#22c55e'; count=22; if(mine){sound.playTreeHit();triggerShake(2.5,0.15);} }
+  else if (/tree/.test(kind)) { color='#ff4d4d'; count=22; if(mine){sound.playTreeHit();triggerShake(2.5,0.15);} }
   else if (/skim|glide|perfect|ideal/.test(kind)) { color='#34d399'; count=24; if(mine) sound.playSkimBoost(serverSelf?serverSelf.combo||1:1); }
   else if (/flip|trick|salto/.test(kind)) { color='#7dd3fc'; if(mine) sound.playTrickComplete(true,1); }
-  else if (/death|die|crash|back/.test(kind)) { color='#f43f5e'; count=34; if(mine){sound.playExplosion();triggerShake(4,0.22);} }
-  else if (/damage|hurt|hit|landing|ground|thud/.test(kind)) { color='#f87171'; count=18; if(mine){sound.playThud();triggerShake(2,0.12);} }
+  else if (/death|die|crash|back/.test(kind)) { color='#ff2d2d'; count=34; if(mine){sound.playExplosion();triggerShake(4,0.22);} }
+  else if (/damage|hurt|hit|landing|ground|thud/.test(kind)) { color='#ff4d4d'; count=18; if(mine){sound.playThud();triggerShake(2,0.12);} }
   else if (/record|altitude|height/.test(kind)) { color='#fde68a'; count=24; if(mine) sound.playWindRing(); }
   else if (/respawn|spawn/.test(kind)) { color=skin.particle; count=18; }
+  // Смерть и урон — всегда красные, по коду события (Out of HP тоже),
+  // независимо от вида события и цвета скина. Бонусы остаются зелёными/золотыми.
+  if (/^(hpOut|landedBack|crashedBack|death|testDeath|roughLanding|bomb|tree)$/.test(String(ev.code||'')) ||
+      (kind === 'tree') ||
+      (/(дерево|tree)/i.test(String(ev.text||'') + ' ' + String(ev.textEn||'')) &&
+       /-\s*\d+\s*hp/i.test(String(ev.text||'') + ' ' + String(ev.textEn||'')))) color='#ff2d2d';
   spawnParticles(x,y,count,color,60,300,0.75,5);
   if (owner) animFor(owner.id).flashTimer = /bomb|tree|damage|hurt|hit|death|crash/.test(kind) && !/treeclear/.test(kind) ? 0.4 : animFor(owner.id).flashTimer;
   if (mine) {
@@ -1175,10 +1210,17 @@ function updatePlate(self, state, players) {
     $('btnPlateNew').classList.toggle('hidden', !newBtn);
     $('btnPlateLeave').classList.toggle('hidden', !leaveBtn);
   };
+  // Кнопка новой игры — только на итогах; посреди игры выбывший ждёт остальных.
+  $('btnNewGame').classList.toggle('hidden', !state.gameOver);
   if (state.gameOver) {
     plate.classList.remove('hidden');
     $('plateTitle').textContent = t('gameOverTitle');
-    $('plateText').textContent = t('gameOverText');
+    const w = state.winner;
+    const secs = Math.max(0, state.gameOverIn || 0);
+    $('plateText').textContent = w
+      ? ((w.draw ? t('drawText', (w.names || [w.name]).join(', '), fmt(w.score))
+                 : t('winnerText', w.name, fmt(w.score))) + '\n' + t('gameOverText', secs))
+      : t('gameOverText', secs);
     $('plateTable').classList.remove('hidden');
     recordsRowsHTML(players, $('plateTable'));
     showBtns(true,true);
@@ -1187,7 +1229,7 @@ function updatePlate(self, state, players) {
     $('plateTitle').textContent = t('spectatorTitle');
     $('plateText').textContent = t('spectatorText');
     $('plateTable').classList.add('hidden');
-    showBtns(true,true);
+    showBtns(false,true);
   } else if (!self.alive) {
     plate.classList.remove('hidden');
     $('plateTitle').textContent = t('deadTitle');
@@ -2286,7 +2328,9 @@ function frame(now) {
 
   // Частицы и всплывающий текст
   for (let i=particles.length-1;i>=0;i--) { const p=particles[i]; p.x+=p.vx*dt; p.y+=p.vy*dt; p.life-=dt; if(p.life<=0) particles.splice(i,1); }
-  for (let i=floatingTexts.length-1;i>=0;i--) { const f=floatingTexts[i]; f.y+=f.vy*dt; f.life-=dt; if(f.life<=0) floatingTexts.splice(i,1); }
+  for (let i=floatingTexts.length-1;i>=0;i--) { const f=floatingTexts[i];
+    if (f.delay > 0) { f.delay -= dt; continue; } // очередь одновременных надписей
+    f.age += dt; f.y+=f.vy*dt; f.life-=dt; if(f.life<=0) floatingTexts.splice(i,1); }
 
   // Heartbeat ввода
   if (inRoom && now-lastInputSentAt > 250) sendInput(false);
@@ -2390,8 +2434,9 @@ function frame(now) {
   }
   ctx.textAlign='center';
   for (const f of floatingTexts) {
+    if (f.delay > 0) continue;
     ctx.save();
-    ctx.globalAlpha=Math.min(1, f.life/(f.maxLife*0.4));
+    ctx.globalAlpha=Math.min(1, f.life/(f.maxLife*0.4), f.age/0.08);
     ctx.font='900 '+Math.round(16*f.scale/camera.zoom)+'px -apple-system,BlinkMacSystemFont,sans-serif';
     const fText = lang==='en' ? (f.textEn && !hasCyrillic(f.textEn) ? f.textEn : (translatePopupText(f.text) || '✨')) : f.text;
     ctx.fillStyle='#0f172a'; ctx.fillText(fText, f.x+3/camera.zoom, f.y+3/camera.zoom);

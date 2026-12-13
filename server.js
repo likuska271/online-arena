@@ -21,6 +21,13 @@ const TICK_MS = 1000 / 30;
 const SUBSTEPS = 2; // физика 60 Гц подшагами, как кадры в одиночной игре (120 Гц ломало ощущение управления)
 const RESPAWN_MS = 2000;
 const START_LIVES = 5;
+// Маленькое окно прощения при посадке (доля секунды): крылья раздвинуты
+// перед землёй, но ввод ещё летит по сети — сервер ждёт его совсем чуть-чуть,
+// прежде чем засчитать жёсткую посадку за прижатые крылья.
+const LANDING_GRACE_MS = 180;
+// Финал: у всех кончились жизни — показываем победителя и итоги, затем
+// весь счёт и рекорды сбрасываются и начинается новая игра.
+const GAME_OVER_MS = 7000;
 
 // --- Константы исходной игры ---
 const PIXELS_PER_METER = 12;
@@ -164,7 +171,7 @@ function createRoom(isPublic) {
     code: makeCode(), public: isPublic, players: new Map(),
     meats: [], rings: [], bombs: [], trees: [],
     lastSpawnX: 400, lastTreeX: 1200, nextObjId: 1,
-    tick: 0, events: [], gameOver: false
+    tick: 0, events: [], gameOver: false, winner: null, gameOverAt: 0
   };
   resetWorld(room);
   rooms.set(room.code, room);
@@ -197,6 +204,8 @@ function placeAtStart(room, p, x) {
   p.skimCooldown = 0;
   p.groundHitCooldown = 0;
   p.flashTimer = 0;
+  p.tuckReleasedAt = 0;
+  p.landingGrace = null;
 }
 
 function makePlayer(ws, name, skin) {
@@ -212,6 +221,7 @@ function makePlayer(ws, name, skin) {
     recordAlt: 0, recordScore: 0, // рекорды комнаты: живут, пока комната открыта
     passedMarkers: new Set(),
     input: { left: false, right: false, tuck: false },
+    tuckReleasedAt: 0, landingGrace: null,
     lastChatAt: 0
   };
 }
@@ -233,8 +243,42 @@ function systemChat(room, text, textEn) {
   for (const p of room.players.values()) send(p.ws, msg);
 }
 
+// Все жизни кончились: победитель по очкам, при равенстве — по рекорду
+// высоты, полное равенство — ничья. Итоги висят GAME_OVER_MS, потом сброс.
+function finishGame(room) {
+  if (room.gameOver || room.players.size === 0) return;
+  const sorted = [...room.players.values()].sort((a, b) =>
+    (Math.floor(b.score) - Math.floor(a.score)) ||
+    (Math.floor(b.recordAlt) - Math.floor(a.recordAlt)));
+  const top = sorted[0];
+  const second = sorted[1];
+  const draw = !!second &&
+    Math.floor(second.score) === Math.floor(top.score) &&
+    Math.floor(second.recordAlt) === Math.floor(top.recordAlt);
+  room.gameOver = true;
+  room.gameOverAt = Date.now();
+  room.winner = {
+    id: draw ? null : top.id,
+    name: top.name,
+    names: sorted.filter((p) =>
+      Math.floor(p.score) === Math.floor(top.score) &&
+      Math.floor(p.recordAlt) === Math.floor(top.recordAlt)).map((p) => p.name),
+    score: Math.floor(top.score),
+    recordAlt: Math.floor(top.recordAlt),
+    draw
+  };
+  if (draw) {
+    systemChat(room, `🏁 Игра окончена! 🤝 Ничья: ${room.winner.names.join(', ')} · ${room.winner.score} очков. Счёт сбросится, новая игра через ${GAME_OVER_MS / 1000} с.`,
+      `🏁 Game over! 🤝 Draw: ${room.winner.names.join(', ')} · ${room.winner.score} pts. Score resets, new game in ${GAME_OVER_MS / 1000}s.`);
+  } else {
+    systemChat(room, `🏁 Игра окончена! 🏆 Победитель: ${top.name} · ${room.winner.score} очков. Счёт сбросится, новая игра через ${GAME_OVER_MS / 1000} с.`,
+      `🏁 Game over! 🏆 Winner: ${top.name} · ${room.winner.score} pts. Score resets, new game in ${GAME_OVER_MS / 1000}s.`);
+  }
+}
+
 function killPlayer(room, p, text, textEn, code) {
   if (!p.alive) return;
+  p.landingGrace = null;
   p.alive = false;
   p.hp = 0;
   p.combo = 1;
@@ -248,10 +292,7 @@ function killPlayer(room, p, text, textEn, code) {
   }
   const allSpectators = room.players.size > 0 &&
     [...room.players.values()].every((pl) => pl.spectator);
-  if (allSpectators && !room.gameOver) {
-    room.gameOver = true;
-    systemChat(room, '🏁 Игра окончена! Все драконы стали зрителями. Нажмите «Новая игра».', '🏁 Game over! All dragons are spectating. Press “New game”.');
-  }
+  if (allSpectators) finishGame(room);
 }
 
 function damage(room, p, amount) {
@@ -291,6 +332,50 @@ function awardPendingTricks(room, p) {
   pushEvent(room, 'flip', p, p.x, p.y - 44, `✨ ЧИСТЫЙ ВЫХОД! +${landingBonus}`, `✨ CLEAN EXIT! +${landingBonus}`, 'cleanExit', { bonus: landingBonus });
 }
 
+// Мягкое скольжение по земле (бонус и комбо) — общий путь обычной посадки
+// и посадки, прощённой окном задержки.
+function softGroundSkim(room, p) {
+  if (p.skimCooldown <= 0) {
+    p.skimCooldown = 0.5;
+    p.combo = Math.min(p.combo + 1, 15);
+    const bonusPts = 120 * p.combo;
+    addScore(p, bonusPts);
+    p.vx = Math.min(p.vx * 1.15 + 90, 1400);
+    pushEvent(room, 'skim', p, p.x, p.y - 35,
+      `Скольжение! +${bonusPts} (x${p.combo})`,
+      `Skimming! +${bonusPts} (x${p.combo})`,
+      'skim', { bonus: bonusPts, combo: p.combo });
+  }
+}
+
+// Жёсткая посадка: комбо сброс, скорость режется, -20 HP.
+function roughGroundHit(room, p) {
+  p.combo = 1;
+  p.vx = Math.max(p.vx * 0.52, 230);
+  p.vy = -210;
+  p.angle = -0.18;
+  if (p.groundHitCooldown <= 0) {
+    p.groundHitCooldown = 0.65;
+    pushEvent(room, 'ground', p, p.x, p.y - 42, 'Жёсткая посадка! -20 HP', 'Rough landing! -20 HP', 'roughLanding', { hp: 20 });
+    damage(room, p, 20);
+  }
+}
+
+// Вердикт по отложенной посадке: крылья раздвинуты (ввод успел дойти в окно
+// LANDING_GRACE_MS после касания земли) — мягкое скольжение; окно вышло, а
+// крылья всё ещё прижаты — жёсткая посадка как раньше.
+function resolveLandingGrace(room, p) {
+  const grace = p.landingGrace;
+  if (!grace) return;
+  if (!p.input.tuck && p.tuckReleasedAt && p.tuckReleasedAt <= grace.until) {
+    p.landingGrace = null;
+    softGroundSkim(room, p);
+  } else if (Date.now() > grace.until) {
+    p.landingGrace = null;
+    roughGroundHit(room, p);
+  }
+}
+
 // Физика одного дракона — построчный перенос updatePhysics из исходника
 function updatePlayer(room, p, dt) {
   const keys = p.input;
@@ -301,6 +386,8 @@ function updatePlayer(room, p, dt) {
   if (p.skimCooldown > 0) p.skimCooldown -= dt;
   if (p.groundHitCooldown > 0) p.groundHitCooldown -= dt;
   if (p.flashTimer > 0) p.flashTimer -= dt;
+  resolveLandingGrace(room, p);
+  if (!p.alive) return;
 
   const targetTuck = keys.tuck ? 1 : 0;
   p.tuckAmount += (targetTuck - p.tuckAmount) * Math.min(dt * 11, 1);
@@ -376,7 +463,10 @@ function updatePlayer(room, p, dt) {
     p.vy += (dirY * currentSpeed - p.vy) * wingAlignment;
     const lift = Math.min(p.vx * 0.55, 340) * (1 - p.tuckAmount);
     p.vy -= lift * dt;
-    const drag = 0.22 * (1 - p.tuckAmount * 0.6);
+    // На подъёме сопротивление воздуха меньше (0,10 вместо 0,22): разгон
+    // после пике сохраняется дольше, скорость не тает сразу в наборе высоты.
+    // Пике и снижение не меняются. Клиентское предсказание считает так же.
+    const drag = (p.vy < 0 ? 0.10 : 0.22) * (1 - p.tuckAmount * 0.6);
     p.vx *= (1 - drag * dt);
     p.vy *= (1 - drag * dt);
   }
@@ -459,31 +549,31 @@ function updatePlayer(room, p, dt) {
       return;
     }
     const impactAngleDeg = normAngle * 180 / Math.PI;
-    if (impactAngleDeg > 24 || p.tuckAmount > 0.55) {
-      p.combo = 1;
-      p.vx = Math.max(p.vx * 0.52, 230);
-      p.vy = -210;
-      p.angle = -0.18;
-      if (p.groundHitCooldown <= 0) {
-        p.groundHitCooldown = 0.65;
-        pushEvent(room, 'ground', p, p.x, p.y - 42, 'Жёсткая посадка! -20 HP', 'Rough landing! -20 HP', 'roughLanding', { hp: 20 });
-        damage(room, p, 20);
-        if (!p.alive) return;
-      }
-    } else {
+    const angleRough = impactAngleDeg > 24;
+    const tuckRough = p.tuckAmount > 0.55;
+    if (angleRough) {
+      // Крутой нос в землю — жёсткая посадка сразу, окно задержки тут не спасает.
+      p.landingGrace = null;
+      roughGroundHit(room, p);
+      if (!p.alive) return;
+    } else if (tuckRough && keys.tuck && !p.landingGrace) {
+      // Угол пологий, но крылья по серверу ещё прижаты. Игрок мог уже
+      // раздвинуть их, а ввод ещё летит: отскакиваем мягко, а вердикт
+      // (скольжение или жёсткая посадка) выносим через долю секунды.
+      p.landingGrace = { until: Date.now() + LANDING_GRACE_MS };
       p.vy = -Math.max(Math.abs(p.vy) * 0.85, 220);
       p.angle = Math.min(normAngle, -0.15);
-      if (p.skimCooldown <= 0) {
-        p.skimCooldown = 0.5;
-        p.combo = Math.min(p.combo + 1, 15);
-        const bonusPts = 120 * p.combo;
-        addScore(p, bonusPts);
-        p.vx = Math.min(p.vx * 1.15 + 90, 1400);
-        pushEvent(room, 'skim', p, p.x, p.y - 35,
-          `Скольжение! +${bonusPts} (x${p.combo})`,
-          `Skimming! +${bonusPts} (x${p.combo})`,
-          'skim', { bonus: bonusPts, combo: p.combo });
-      }
+    } else if (tuckRough && keys.tuck) {
+      // Повторное касание, пока вердикт ещё не вынесен, — жёстко.
+      p.landingGrace = null;
+      roughGroundHit(room, p);
+      if (!p.alive) return;
+    } else {
+      // Крылья раздвинуты (ввод уже дошёл, tuckAmount просто не успел
+      // расправиться) или всё чисто — мягкое скольжение.
+      p.vy = -Math.max(Math.abs(p.vy) * 0.85, 220);
+      p.angle = Math.min(normAngle, -0.15);
+      softGroundSkim(room, p);
     }
   }
 
@@ -647,6 +737,9 @@ function stateMessage(room) {
     .sort((a, b) => a.d - b.d).slice(0, n).map((e) => e.o));
   return {
     type: 'state', tick: room.tick, time: now, gameOver: room.gameOver,
+    winner: room.winner || null,
+    gameOverIn: room.gameOver
+      ? Math.max(0, Math.ceil((room.gameOverAt + GAME_OVER_MS - now) / 1000)) : 0,
     players: players.map((p) => publicPlayer(p, now)),
     objects: {
       meats: cap(room.meats.filter(inWindow), 250)
@@ -669,6 +762,9 @@ function stateMessage(room) {
 function tickRoom(room) {
   room.tick++;
   const now = Date.now();
+  if (room.gameOver && now - room.gameOverAt >= GAME_OVER_MS) {
+    startNewGame(room, null); // итоги показали — весь счёт сброшен, игра заново
+  }
   for (const p of room.players.values()) {
     if (!p.alive && !p.spectator && p.respawnAt && now >= p.respawnAt) {
       respawnPlayer(room, p);
@@ -702,6 +798,9 @@ function leaveRoom(ws, silent) {
   room.players.delete(player.id);
   if (room.players.size === 0) {
     rooms.delete(room.code); // пустая комната удаляется вместе с рекордами
+  } else if ([...room.players.values()].every((pl) => pl.spectator)) {
+    finishGame(room); // остался только ждущий зритель — финал по оставшимся
+    if (!silent) systemChat(room, `👋 ${player.name} вышел из комнаты`, `👋 ${player.name} left the room`);
   } else if (!silent) {
     systemChat(room, `👋 ${player.name} вышел из комнаты`, `👋 ${player.name} left the room`);
   }
@@ -712,6 +811,12 @@ function joinRoom(ws, room, name, skin) {
   const player = makePlayer(ws, name, skin);
   const lx = leaderX(room, null);
   placeAtStart(room, player, lx === null ? 0 : lx);
+  if (room.gameOver) { // зашёл на итоги — ждёт сброса вместе со всеми
+    player.alive = false;
+    player.spectator = true;
+    player.lives = 0;
+    player.hp = 0;
+  }
   room.players.set(player.id, player);
   ws.room = room;
   ws.player = player;
@@ -720,13 +825,18 @@ function joinRoom(ws, room, name, skin) {
   broadcastLobby();
 }
 
-function newGame(room, byPlayer) {
+// Новая игра после финала: весь счёт и рекорды обнуляются, жизни снова 5.
+function startNewGame(room, byPlayer) {
   resetWorld(room);
   room.gameOver = false;
+  room.winner = null;
+  room.gameOverAt = 0;
   let i = 0;
   for (const p of room.players.values()) {
     p.lives = START_LIVES;
     p.score = 0;
+    p.recordAlt = 0;
+    p.recordScore = 0;
     p.hp = MAX_HP;
     p.alive = true;
     p.spectator = false;
@@ -735,12 +845,22 @@ function newGame(room, byPlayer) {
     p.maxAlt = 0;
     p.passedMarkers.clear();
     p.input = { left: false, right: false, tuck: false };
-    // рекорды комнаты (recordAlt/recordScore) сохраняются
     placeAtStart(room, p, -i * 70);
     p.y = -280 - i * 45;
     i++;
   }
-  systemChat(room, `🔄 ${byPlayer.name} начал новую игру! У всех снова 5 жизней.`, `🔄 ${byPlayer.name} started a new game! Everyone has 5 lives again.`);
+  if (byPlayer) {
+    systemChat(room, `🔄 ${byPlayer.name} начал новую игру! Счёт с нуля, у всех 5 жизней.`, `🔄 ${byPlayer.name} started a new game! Score reset, everyone has 5 lives.`);
+  } else {
+    systemChat(room, '🔄 Новая игра! Счёт с нуля, у всех 5 жизней.', '🔄 New game! Score reset, everyone has 5 lives.');
+  }
+}
+
+// Вручную новую игру можно начать только после финала. Посреди игры
+// выбывший ждёт остальных — сбросить чужую игру кнопкой нельзя.
+function newGame(room, byPlayer) {
+  if (!room.gameOver) return;
+  startNewGame(room, byPlayer);
 }
 
 // --- HTTP: игра на '/', /health -> ok ---
@@ -807,10 +927,14 @@ wss.on('connection', (ws) => {
       }
       case 'input': {
         if (ws.player) {
+          const prevTuck = ws.player.input.tuck;
+          const nextTuck = msg.tuck === true;
+          if (prevTuck && !nextTuck) ws.player.tuckReleasedAt = Date.now();
+          if (nextTuck) ws.player.tuckReleasedAt = 0; // снова прижал — прощения нет
           ws.player.input = {
             left: msg.left === true,
             right: msg.right === true,
-            tuck: msg.tuck === true
+            tuck: nextTuck
           };
         }
         break;
@@ -868,6 +992,36 @@ wss.on('connection', (ws) => {
           } else if (msg.mode === 'trunk') {
             p.x = tree.x - 30; p.y = -20; p.vx = 500; p.vy = 0;
           }
+        }
+        break;
+      }
+      case 'testLanding': {
+        // Только для тестов: дракон впритык над землёй с прижатыми крыльями
+        // (tucked/held) или крутым носом (steep), HP и кулдауны сброшены.
+        if (ALLOW_TEST_HOOKS && ws.room && ws.player && ws.player.alive) {
+          const p = ws.player;
+          p.hp = MAX_HP; p.combo = 3; p.skimCooldown = 0; p.groundHitCooldown = 0;
+          p.landingGrace = null; p.tuckReleasedAt = 0;
+          p.y = GROUND_Y - 14; p.vx = 600; p.vy = 320;
+          if (msg.mode === 'steep') {
+            p.angle = 0.7; p.tuckAmount = 0;
+            p.input = { left: false, right: false, tuck: false };
+          } else {
+            p.angle = 0; p.tuckAmount = 1; p.tuckDuration = 1;
+            p.input = { left: false, right: false, tuck: true };
+          }
+        }
+        break;
+      }
+      case 'testScore': {
+        // Только для тестов: детерминированные очки/рекорд для финала.
+        if (ALLOW_TEST_HOOKS && ws.room && ws.player) {
+          const p = ws.player;
+          if (typeof msg.score === 'number') {
+            p.score = msg.score;
+            p.recordScore = Math.max(p.recordScore, msg.score);
+          }
+          if (typeof msg.recordAlt === 'number') p.recordAlt = msg.recordAlt;
         }
         break;
       }
