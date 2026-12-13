@@ -234,6 +234,33 @@ async function waitFor(fn, timeout = 4000) {
     await sleep(200);
     check('сквозь стену храма не пройти', pA().y > 850 && pA().y < 950, `y=${pA().y} (стена 814..850)`);
 
+    // прыжок: сервер поднимает по дуге и возвращает на землю, спам не даёт летать,
+    // а в прыжке сквозь стену храма всё равно не пройти (А стоит у южной стены)
+    let maxZ = 0, sawJumping = false;
+    const zWatch = setInterval(() => {
+      const me = pA(); if (!me) return;
+      maxZ = Math.max(maxZ, me.z || 0);
+      if (me.jumping) sawJumping = true;
+    }, 20);
+    for (let i = 0; i < 12; i++) {
+      A.send({ type: 'jump' }); // спам прыжком в воздухе
+      A.send({ type: 'input', mx: 0, my: -1, aim: -Math.PI/2, firing: false });
+      await sleep(70);
+    }
+    A.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+    const landed = await waitFor(() => pA().z === 0 && pA().jumping === false, 3000);
+    clearInterval(zWatch);
+    check('прыжок: маг поднялся по дуге и приземлился', sawJumping && maxZ >= 40 && landed,
+      `max z=${maxZ}`);
+    check('прыжок: спам не даёт летать и сквозь стену в прыжке не пройти',
+      pA().y > 850 && pA().y < 950, `y=${pA().y} (стена 814..850)`);
+    // повторный прыжок после приземления снова работает
+    await sleep(200);
+    A.send({ type: 'jump' });
+    check('прыжок: после приземления можно прыгнуть снова',
+      await waitFor(() => pA().jumping === true && pA().z > 5, 2000), `z=${pA().z}`);
+    await waitFor(() => pA().jumping === false && pA().z === 0, 3000);
+
     // вход в храм через южный проём и выход Б из домика через восточный проём
     await moveTo(A, pA, 1300, 1080);
     await moveTo(A, pA, 1300, 700);

@@ -52,13 +52,13 @@ const WALLS = [
   ...TREES,
 ];
 const DECOR = [
-  {kind:'arch',x:1300,y:850},{kind:'statue',x:1020,y:1020},{kind:'statue',x:1580,y:1020},
+  {kind:'arch',x:1300,y:832},{kind:'statue',x:1020,y:1020},{kind:'statue',x:1580,y:1020},
   {kind:'brazier',x:1080,y:360},{kind:'brazier',x:1520,y:360},
   {kind:'brazier',x:1080,y:740},{kind:'brazier',x:1520,y:740},
-  {kind:'brazier',x:1300,y:920},
+  {kind:'brazier',x:1130,y:915},{kind:'brazier',x:1470,y:915},
   {kind:'lantern',x:900,y:900},{kind:'lantern',x:1700,y:900},
   {kind:'lantern',x:900,y:1400},{kind:'lantern',x:1700,y:1400},
-  {kind:'lantern',x:820,y:980},{kind:'lantern',x:1780,y:1500},
+  {kind:'lantern',x:820,y:895},{kind:'lantern',x:1780,y:1405},
   {kind:'barrels',x:430,y:900},{kind:'barrels',x:1620,y:1300},
   {kind:'barrels',x:650,y:1080},
 ];
@@ -103,6 +103,9 @@ const EARTH_MAX_PER_PLAYER = 3;  // старая стенка исчезает
 const AIR_SHIELD_MS = 1000;
 const WATER_RADIUS = 150;        // радиус всплеска
 const WATER_SHIELD_MS = 1200;
+const JUMP_MS = 620;             // время прыжка в воздухе
+const JUMP_HEIGHT = 64;          // высота дуги в экранных единицах (клиент рисует подъём)
+const JUMP_LAND_COOLDOWN_MS = 120; // маленькая пауза после приземления
 
 const rooms = new Map(); // code -> { code, players, balls, earthWalls, events, isPublic }
 let nextId = 1;
@@ -236,13 +239,28 @@ function castSpell(room, p, spell, aim, now) {
   }
 }
 
+// --- Прыжок: сервер считает дугу, клиент шлёт только действие ---
+function jumpHeight(p, now) {
+  if (!p.alive || !p.jumpStartAt || now >= p.jumpUntil) return 0;
+  const t = Math.max(0, Math.min(1, (now - p.jumpStartAt) / JUMP_MS));
+  return Math.round(Math.sin(t * Math.PI) * JUMP_HEIGHT);
+}
+function tryJump(room, p, now) {
+  if (!p.alive) return;
+  if (now < p.jumpUntil) return;                    // уже в воздухе — летать нельзя
+  if (now - p.jumpUntil < JUMP_LAND_COOLDOWN_MS && p.jumpUntil) return; // только приземлился
+  p.jumpStartAt = now;
+  p.jumpUntil = now + JUMP_MS;
+  room.events.push({ kind: 'jump', x: Math.round(p.x), y: Math.round(p.y) });
+}
+
 function damagePlayer(room, p, dmg, attackerId, now) {
   p.hp -= dmg;
   p.lastDamageAt = now;
   room.events.push({ kind: 'hit', x: Math.round(p.x), y: Math.round(p.y) });
   if (p.hp <= 0) {
     p.hp = 0; p.alive = false; p.deaths++; p.respawnAt = now + RESPAWN_MS;
-    p.shieldUntil = 0; p.waterUntil = 0;
+    p.shieldUntil = 0; p.waterUntil = 0; p.jumpStartAt = 0; p.jumpUntil = 0;
     const killer = room.players.get(attackerId);
     if (killer && killer.id !== p.id) killer.kills++;
     room.events.push({ kind: 'death', x: Math.round(p.x), y: Math.round(p.y) });
@@ -303,7 +321,7 @@ wss.on('connection', (ws) => {
         id: nextId++, ws, name: cleanName(msg.name), color: COLORS[idx % COLORS.length],
         x: spawn.x, y: spawn.y, hp: HP_MAX, mana: MANA_MAX, alive: true, respawnAt: 0,
         kills: 0, deaths: 0, aim: 0, lastChat: 0, lastDamageAt: 0,
-        shieldUntil: 0, waterUntil: 0,
+        shieldUntil: 0, waterUntil: 0, jumpStartAt: 0, jumpUntil: 0,
         lastCast: { fire: 0, earth: 0, air: 0, water: 0 },
         input: { mx: 0, my: 0, aim: 0, firing: false },
       };
@@ -331,6 +349,11 @@ wss.on('connection', (ws) => {
       const len = Math.hypot(mx, my);
       if (len > 1) { mx /= len; my /= len; }
       p.input = { mx, my, aim, firing: msg.firing === true };
+      return;
+    }
+
+    if (msg.type === 'jump') {
+      tryJump(room, p, Date.now());
       return;
     }
 
@@ -387,6 +410,7 @@ setInterval(() => {
         if (now >= p.respawnAt) {
           const s = SPAWNS[Math.floor(Math.random() * SPAWNS.length)];
           p.x = s.x; p.y = s.y; p.hp = HP_MAX; p.mana = MANA_MAX; p.alive = true;
+          p.jumpStartAt = 0; p.jumpUntil = 0;
           room.events.push({ kind: 'respawn', x: p.x, y: p.y });
         }
         continue;
@@ -398,6 +422,12 @@ setInterval(() => {
       if (!obs.some(r => circleHitsRect(p.x, ny, PLAYER_R, r)) && !inPond(p.x, ny, PLAYER_R)) p.y = ny;
       p.aim = p.input.aim;
       p.moving = Math.hypot(p.input.mx, p.input.my) > 0.1;
+      // приземление: событие для пыли на клиенте (коллизии в прыжке те же,
+      // стены/деревья/воду прыжком не перепрыгнуть)
+      if (p.jumpStartAt && now >= p.jumpUntil) {
+        p.jumpStartAt = 0;
+        room.events.push({ kind: 'land', x: Math.round(p.x), y: Math.round(p.y) });
+      }
 
       // мана регенится всегда, HP — только вне боя
       p.mana = Math.min(MANA_MAX, p.mana + MANA_REGEN * (nearPond(p.x, p.y) ? POND_MANA_MULT : 1) * dt);
@@ -472,6 +502,7 @@ setInterval(() => {
         id: p.id, name: p.name, color: p.color, x: Math.round(p.x), y: Math.round(p.y),
         hp: Math.round(p.hp), mana: Math.round(p.mana), alive: p.alive, aim: p.aim,
         moving: !!p.moving, kills: p.kills, deaths: p.deaths, nearPond: nearPond(p.x, p.y),
+        z: jumpHeight(p, now), jumping: now < p.jumpUntil,
         shield: Math.max(0, p.shieldUntil - now), water: Math.max(0, p.waterUntil - now),
         cd: {
           fire: Math.max(0, SPELLS.fire.cd - (now - p.lastCast.fire)),
