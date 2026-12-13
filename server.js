@@ -18,7 +18,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const ALLOW_TEST_HOOKS = process.env.ALLOW_TEST_HOOKS === '1';
 const MAX_PLAYERS = 5;
 const TICK_MS = 1000 / 30;
-const SUBSTEPS = 2;
+const SUBSTEPS = 4; // физика 120 Гц подшагами: столкновения как в одиночной (rAF ~60), без дискретных рывков
 const RESPAWN_MS = 2000;
 const START_LIVES = 5;
 
@@ -554,7 +554,7 @@ function updatePlayer(room, p, dt) {
       if (clearance >= 0 && clearance <= 115) {
         const jumpBonus = 100 * p.combo;
         addScore(p, jumpBonus);
-        pushEvent(room, 'tree', p, t.x, crownTopY - 32,
+        pushEvent(room, 'treeclear', p, t.x, crownTopY - 32,
           `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`);
       }
     }

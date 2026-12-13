@@ -50,14 +50,14 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
 .chip:active{transform:scale(.95)}
 #roomCodeTxt{letter-spacing:.14em;color:#fde68a}
 #recordsPanel{position:fixed;right:calc(12px + env(safe-area-inset-right));top:calc(112px + env(safe-area-inset-top));z-index:19;
- width:216px;padding:9px 11px;font-size:12px}
+ width:min(292px,78vw);padding:9px 11px;font-size:12px}
 #recordsPanel h3{margin:0 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#fcd34d;display:flex;justify-content:space-between;align-items:center}
 #recordsPanel h3 button{background:none;border:none;color:#e2e8f0;font-size:14px;padding:0 2px}
-.rec-head,.rec-row{display:grid;grid-template-columns:1fr 52px 56px 34px;gap:4px;align-items:center;padding:3px 0}
+.rec-head,.rec-row{display:grid;grid-template-columns:minmax(96px,1fr) 46px 54px 30px;gap:4px;align-items:center;padding:3px 0}
 .rec-head{color:#94a3b8;font-size:10px;font-weight:800;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.14)}
 .rec-row{border-bottom:1px solid rgba(255,255,255,.06);font-weight:700}
 .rec-row.me{color:#fde68a}
-.rec-row .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec-row .nm{white-space:normal;overflow:visible;overflow-wrap:anywhere;line-height:1.25}
 .rec-row .num{text-align:right}
 #recordBanner{position:fixed;top:calc(168px + env(safe-area-inset-top));left:50%;transform:translate(-50%,-10px) scale(.96);
  opacity:0;pointer-events:none;z-index:25;display:flex;align-items:center;gap:8px;padding:9px 16px;font-size:17px;font-weight:900;
@@ -158,8 +158,8 @@ input{font:inherit;font-size:16px;touch-action:manipulation;user-select:text;-we
 @media (max-width:640px){
  #hud{grid-template-columns:minmax(104px,1fr) minmax(104px,1.1fr) minmax(112px,1fr);gap:6px}
  .hud-score-val{font-size:17px}.score-sub{font-size:11px}
- #recordsPanel{width:172px;font-size:11px;top:calc(104px + env(safe-area-inset-top))}
- .rec-head,.rec-row{grid-template-columns:1fr 42px 46px 28px}
+ #recordsPanel{width:min(248px,74vw);font-size:11px;top:calc(104px + env(safe-area-inset-top))}
+ .rec-head,.rec-row{grid-template-columns:minmax(82px,1fr) 38px 46px 26px}
  #roomBar{top:calc(104px + env(safe-area-inset-top));max-width:52vw}
  .chip{font-size:12px;padding:6px 8px}
  #recordBanner{top:calc(238px + env(safe-area-inset-top));font-size:15px}
@@ -935,7 +935,7 @@ function correctPred(dt) {
   const fv = 1 - Math.exp(-dt*2.5);
   pred.vx += ((serverSelf.vx||0)-pred.vx)*fv;
   pred.vy += ((serverSelf.vy||0)-pred.vy)*fv;
-  pred.angle = angleLerp(pred.angle, serverSelf.angle||0, 1-Math.exp(-dt*5));
+  pred.angle = angleLerp(pred.angle, serverSelf.angle||0, 1-Math.exp(-dt*2));
 }
 
 // ================= ИНТЕРПОЛЯЦИЯ ЧУЖИХ =================
@@ -1009,6 +1009,7 @@ function handleEvent(ev, players) {
   if (/meat|eat|heal|food/.test(kind)) { color='#4ade80'; if(mine) sound.playMeatEat(serverSelf?serverSelf.combo||1:1); }
   else if (/ring|wind|boost|flow/.test(kind)) { color='#38bdf8'; if(mine) sound.playWindRing(); }
   else if (/bomb|explos/.test(kind)) { color='#f97316'; count=30; if(mine){sound.playExplosion();triggerShake(14,0.45);} }
+  else if (/treeclear|canopy/.test(kind)) { color='#fde047'; count=18; if(mine) sound.playWindRing(); }
   else if (/tree/.test(kind)) { color='#22c55e'; count=22; if(mine){sound.playTreeHit();triggerShake(11,0.35);} }
   else if (/skim|glide|perfect|ideal/.test(kind)) { color='#34d399'; count=24; if(mine) sound.playSkimBoost(serverSelf?serverSelf.combo||1:1); }
   else if (/flip|trick|salto/.test(kind)) { color='#7dd3fc'; if(mine) sound.playTrickComplete(true,1); }
@@ -1017,7 +1018,7 @@ function handleEvent(ev, players) {
   else if (/record|altitude|height/.test(kind)) { color='#fde68a'; count=24; if(mine) sound.playWindRing(); }
   else if (/respawn|spawn/.test(kind)) { color=skin.particle; count=18; }
   spawnParticles(x,y,count,color,60,300,0.75,5);
-  if (owner) animFor(owner.id).flashTimer = /bomb|tree|damage|hurt|hit|death|crash/.test(kind) ? 0.4 : animFor(owner.id).flashTimer;
+  if (owner) animFor(owner.id).flashTimer = /bomb|tree|damage|hurt|hit|death|crash/.test(kind) && !/treeclear/.test(kind) ? 0.4 : animFor(owner.id).flashTimer;
   if (mine && ev.text) addFloatingText(x, y-36, ev.text, color, 1.18);
 }
 
