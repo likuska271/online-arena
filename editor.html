@@ -1,0 +1,882 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Редактор карты — Магическая арена</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:#24182b; color:#fff7e8; overflow:hidden; }
+  header { height:58px; display:flex; align-items:center; gap:10px; padding:8px 12px; background:#38233f; border-bottom:1px solid #6b4a73; }
+  header h1 { font-size:19px; margin:0; white-space:nowrap; }
+  header .hint { color:#e8d7ff; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  button, .fileBtn { border:1px solid #8b6a96; background:#51345d; color:white; border-radius:9px; padding:8px 10px; cursor:pointer; font:inherit; font-size:14px; }
+  button:hover,.fileBtn:hover { background:#684474; }
+  button.primary { background:#8b4d2f; border-color:#d99a63; font-weight:700; }
+  button.active { background:#c47b3a; border-color:#ffd39a; color:#211106; font-weight:700; }
+  button:disabled { opacity:.45; cursor:default; }
+  #layout { display:flex; height:calc(100vh - 58px); }
+  #palette { width:196px; flex:0 0 196px; overflow:auto; padding:10px; background:#2e1e38; border-right:1px solid #5c4168; }
+  #palette h2,#side h2 { font-size:15px; margin:8px 0; color:#ffd9a0; }
+  .pal { display:block; width:100%; text-align:left; margin:5px 0; }
+  #stage { position:relative; flex:1; min-width:0; background:#17101f; }
+  #map { width:100%; height:100%; display:block; touch-action:none; cursor:grab; }
+  #map.placing { cursor:crosshair; }
+  #zoomBar { position:absolute; right:12px; top:12px; display:flex; gap:6px; }
+  #status { position:absolute; left:12px; bottom:12px; max-width:min(620px,calc(100% - 24px)); background:rgba(35,20,45,.92); border:1px solid #7b5a88; border-radius:10px; padding:8px 11px; font-size:13px; }
+  #side { width:250px; flex:0 0 250px; overflow:auto; padding:12px; background:#2e1e38; border-left:1px solid #5c4168; }
+  label { display:block; font-size:13px; color:#eadcff; margin:9px 0 4px; }
+  input,select { width:100%; padding:8px; border-radius:8px; border:1px solid #7b5a88; background:#1d1327; color:white; font:inherit; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:12px; }
+  .small { font-size:12.5px; line-height:1.45; color:#dccbea; }
+  .warn { color:#ffd166; }
+  @media (max-width:850px) {
+    header h1 { font-size:16px; } header .hint { display:none; }
+    #palette { width:132px; flex-basis:132px; padding:7px; } .pal { font-size:12.5px; padding:7px; }
+    #side { width:190px; flex-basis:190px; padding:9px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>🗺️ Редактор карты</h1>
+  <button id="openBtn">📂 Открыть map.json</button>
+  <input id="fileInput" type="file" accept=".json,application/json" hidden>
+  <button id="downloadBtn" class="primary">💾 Скачать map.json</button>
+  <button id="undoBtn">↩️ Отменить</button>
+  <button id="redoBtn">↪️ Вернуть</button>
+  <span class="hint">Выбери объект слева и кликни по карте. Двигай перетаскиванием, пустое место тянет камеру, колесо — масштаб.</span>
+</header>
+<div id="layout">
+  <nav id="palette"></nav>
+  <main id="stage">
+    <canvas id="map"></canvas>
+    <div id="zoomBar"><button id="zoomOut">−</button><button id="fitBtn">Вся карта</button><button id="zoomIn">+</button></div>
+    <div id="status">Загружаю карту…</div>
+  </main>
+  <aside id="side">
+    <h2>Карта</h2>
+    <label>Название</label><input id="mapName">
+    <div class="row"><div><label>Ширина</label><input id="mapW" type="number" min="800" max="6000" step="100"></div>
+    <div><label>Высота</label><input id="mapH" type="number" min="600" max="5000" step="100"></div></div>
+    <label><input id="snap" type="checkbox" checked style="width:auto"> Привязка к сетке 20</label>
+    <button id="resetBtn" style="width:100%">Вернуть исходную карту</button>
+
+    <h2>Выбранный объект</h2>
+    <div id="selectedInfo" class="small">Ничего не выбрано. Кликни по объекту на карте.</div>
+    <div id="props"></div>
+    <div class="actions">
+      <button id="rotateBtn">🔄 Повернуть</button>
+      <button id="copyBtn">📄 Дублировать</button>
+      <button id="deleteBtn">🗑️ Удалить</button>
+      <button id="frontBtn">⬆️ Поверх</button>
+    </div>
+    <p class="small">Клавиши: Delete — удалить, R — повернуть, стрелки — подвинуть, Ctrl+Z — отменить.</p>
+    <h2>Как применить</h2>
+    <p class="small">1. Нажми «Скачать map.json».<br>2. Загрузи файл в корень репозитория GitHub.<br>3. Commit changes — Render обновит игру примерно за минуту.</p>
+    <p id="warnings" class="small warn"></p>
+  </aside>
+</div>
+<script>
+'use strict';
+const DEFAULT_MAP = {
+  "version": 1,
+  "name": "Храм стихий",
+  "width": 2600,
+  "height": 2000,
+  "objects": [
+    {
+      "id": "o1",
+      "type": "zone",
+      "x": 0,
+      "y": 0,
+      "w": 2600,
+      "h": 2000,
+      "kind": "forestfloor",
+      "order": 0
+    },
+    {
+      "id": "o2",
+      "type": "zone",
+      "x": 220,
+      "y": 220,
+      "w": 2160,
+      "h": 1560,
+      "kind": "grass",
+      "order": 1
+    },
+    {
+      "id": "o3",
+      "type": "zone",
+      "x": 850,
+      "y": 850,
+      "w": 900,
+      "h": 600,
+      "kind": "stone",
+      "order": 2
+    },
+    {
+      "id": "o4",
+      "type": "zone",
+      "x": 1220,
+      "y": 850,
+      "w": 160,
+      "h": 900,
+      "kind": "dirt",
+      "order": 3
+    },
+    {
+      "id": "o5",
+      "type": "zone",
+      "x": 760,
+      "y": 930,
+      "w": 460,
+      "h": 110,
+      "kind": "dirt",
+      "order": 4
+    },
+    {
+      "id": "o6",
+      "type": "zone",
+      "x": 1300,
+      "y": 1450,
+      "w": 560,
+      "h": 110,
+      "kind": "dirt",
+      "order": 5
+    },
+    {
+      "id": "o7",
+      "type": "temple",
+      "x": 950,
+      "y": 250,
+      "w": 700,
+      "h": 600,
+      "southEntranceX": 1300,
+      "eastEntranceY": 570,
+      "order": 3.5
+    },
+    {
+      "id": "o8",
+      "type": "cottage",
+      "x": 300,
+      "y": 780,
+      "w": 460,
+      "h": 400,
+      "eastEntranceY": 980,
+      "order": 4.5
+    },
+    {
+      "id": "o9",
+      "type": "column",
+      "x": 1148,
+      "y": 458
+    },
+    {
+      "id": "o10",
+      "type": "column",
+      "x": 1448,
+      "y": 458
+    },
+    {
+      "id": "o11",
+      "type": "column",
+      "x": 1148,
+      "y": 678
+    },
+    {
+      "id": "o12",
+      "type": "column",
+      "x": 1448,
+      "y": 678
+    },
+    {
+      "id": "o13",
+      "type": "tree",
+      "x": 180,
+      "y": 180
+    },
+    {
+      "id": "o14",
+      "type": "tree",
+      "x": 420,
+      "y": 140
+    },
+    {
+      "id": "o15",
+      "type": "tree",
+      "x": 700,
+      "y": 220
+    },
+    {
+      "id": "o16",
+      "type": "redtree",
+      "x": 180,
+      "y": 520
+    },
+    {
+      "id": "o17",
+      "type": "tree",
+      "x": 520,
+      "y": 430
+    },
+    {
+      "id": "o18",
+      "type": "tree",
+      "x": 820,
+      "y": 300
+    },
+    {
+      "id": "o19",
+      "type": "tree",
+      "x": 1850,
+      "y": 220
+    },
+    {
+      "id": "o20",
+      "type": "tree",
+      "x": 2150,
+      "y": 160
+    },
+    {
+      "id": "o21",
+      "type": "tree",
+      "x": 2420,
+      "y": 300
+    },
+    {
+      "id": "o22",
+      "type": "tree",
+      "x": 1980,
+      "y": 520
+    },
+    {
+      "id": "o23",
+      "type": "redtree",
+      "x": 2320,
+      "y": 620
+    },
+    {
+      "id": "o24",
+      "type": "tree",
+      "x": 2480,
+      "y": 900
+    },
+    {
+      "id": "o25",
+      "type": "tree",
+      "x": 180,
+      "y": 1450
+    },
+    {
+      "id": "o26",
+      "type": "tree",
+      "x": 420,
+      "y": 1650
+    },
+    {
+      "id": "o27",
+      "type": "tree",
+      "x": 700,
+      "y": 1500
+    },
+    {
+      "id": "o28",
+      "type": "tree",
+      "x": 250,
+      "y": 1850
+    },
+    {
+      "id": "o29",
+      "type": "tree",
+      "x": 620,
+      "y": 1850
+    },
+    {
+      "id": "o30",
+      "type": "redtree",
+      "x": 950,
+      "y": 1750
+    },
+    {
+      "id": "o31",
+      "type": "tree",
+      "x": 1850,
+      "y": 1050
+    },
+    {
+      "id": "o32",
+      "type": "tree",
+      "x": 2250,
+      "y": 980
+    },
+    {
+      "id": "o33",
+      "type": "tree",
+      "x": 2480,
+      "y": 1250
+    },
+    {
+      "id": "o34",
+      "type": "tree",
+      "x": 1200,
+      "y": 1850
+    },
+    {
+      "id": "o35",
+      "type": "tree",
+      "x": 1550,
+      "y": 1750
+    },
+    {
+      "id": "o36",
+      "type": "tree",
+      "x": 820,
+      "y": 1250
+    },
+    {
+      "id": "o37",
+      "type": "redtree",
+      "x": 2050,
+      "y": 760
+    },
+    {
+      "id": "o38",
+      "type": "tree",
+      "x": 760,
+      "y": 620
+    },
+    {
+      "id": "o39",
+      "type": "tree",
+      "x": 1760,
+      "y": 420
+    },
+    {
+      "id": "o40",
+      "type": "tree",
+      "x": 1050,
+      "y": 120
+    },
+    {
+      "id": "o41",
+      "type": "tree",
+      "x": 1450,
+      "y": 130
+    },
+    {
+      "id": "o42",
+      "type": "tree",
+      "x": 350,
+      "y": 1250
+    },
+    {
+      "id": "o43",
+      "type": "arch",
+      "x": 1300,
+      "y": 832
+    },
+    {
+      "id": "o44",
+      "type": "statue",
+      "x": 1020,
+      "y": 1020
+    },
+    {
+      "id": "o45",
+      "type": "statue",
+      "x": 1580,
+      "y": 1020
+    },
+    {
+      "id": "o46",
+      "type": "brazier",
+      "x": 1080,
+      "y": 360
+    },
+    {
+      "id": "o47",
+      "type": "brazier",
+      "x": 1520,
+      "y": 360
+    },
+    {
+      "id": "o48",
+      "type": "brazier",
+      "x": 1080,
+      "y": 740
+    },
+    {
+      "id": "o49",
+      "type": "brazier",
+      "x": 1520,
+      "y": 740
+    },
+    {
+      "id": "o50",
+      "type": "brazier",
+      "x": 1130,
+      "y": 915
+    },
+    {
+      "id": "o51",
+      "type": "brazier",
+      "x": 1470,
+      "y": 915
+    },
+    {
+      "id": "o52",
+      "type": "lantern",
+      "x": 900,
+      "y": 900
+    },
+    {
+      "id": "o53",
+      "type": "lantern",
+      "x": 1700,
+      "y": 900
+    },
+    {
+      "id": "o54",
+      "type": "lantern",
+      "x": 900,
+      "y": 1400
+    },
+    {
+      "id": "o55",
+      "type": "lantern",
+      "x": 1700,
+      "y": 1400
+    },
+    {
+      "id": "o56",
+      "type": "lantern",
+      "x": 820,
+      "y": 895
+    },
+    {
+      "id": "o57",
+      "type": "lantern",
+      "x": 1780,
+      "y": 1405
+    },
+    {
+      "id": "o58",
+      "type": "barrels",
+      "x": 430,
+      "y": 900
+    },
+    {
+      "id": "o59",
+      "type": "barrels",
+      "x": 1620,
+      "y": 1300
+    },
+    {
+      "id": "o60",
+      "type": "barrels",
+      "x": 650,
+      "y": 1080
+    },
+    {
+      "id": "o61",
+      "type": "pond",
+      "x": 2150,
+      "y": 1550,
+      "rx": 340,
+      "ry": 250
+    },
+    {
+      "id": "o62",
+      "type": "spawn",
+      "x": 1300,
+      "y": 1080
+    },
+    {
+      "id": "o63",
+      "type": "spawn",
+      "x": 530,
+      "y": 980
+    },
+    {
+      "id": "o64",
+      "type": "spawn",
+      "x": 350,
+      "y": 350
+    },
+    {
+      "id": "o65",
+      "type": "spawn",
+      "x": 1760,
+      "y": 1550
+    },
+    {
+      "id": "o66",
+      "type": "spawn",
+      "x": 1300,
+      "y": 560
+    }
+  ]
+};
+const LABELS = {
+  select:'👆 Выбрать / двигать', temple:'🏛️ Храм', cottage:'🏠 Домик', wall:'🧱 Стена',
+  tree:'🌳 Дерево зелёное', redtree:'🍁 Дерево красное', column:'🏛️ Колонна', arch:'🌈 Арка',
+  brazier:'🔥 Чаша огня', lantern:'🏮 Фонарь', statue:'🗿 Статуя', barrels:'🛢️ Бочки',
+  pond:'💧 Пруд', spawn:'🚩 Точка появления',
+  zone_dirt:'🟤 Дорожка', zone_stone:'⬜ Двор / плитка', zone_grass:'🌿 Трава',
+  zone_forestfloor:'🌲 Лесная земля', zone_templefloor:'🔮 Пол храма', zone_wood:'🪵 Деревянный пол'
+};
+const GROUPS = [
+  ['Инструмент',['select']],
+  ['Здания и стены',['temple','cottage','wall','column','arch']],
+  ['Природа и декор',['tree','redtree','brazier','lantern','statue','barrels','pond']],
+  ['Игра',['spawn']],
+  ['Земля',['zone_dirt','zone_stone','zone_grass','zone_forestfloor','zone_templefloor','zone_wood']],
+];
+const POINT_TYPES = new Set(['tree','redtree','column','arch','statue','brazier','lantern','barrels','spawn']);
+const RECT_TYPES = new Set(['zone','wall','temple','cottage']);
+const ICONS = {tree:'🌳',redtree:'🍁',column:'🏛️',arch:'🌈',brazier:'🔥',lantern:'🏮',statue:'🗿',barrels:'🛢️',spawn:'🚩'};
+const ZONE_COLORS = {forestfloor:'#40513a',grass:'#66804d',stone:'#9a8d7c',dirt:'#9a7250',templefloor:'#b08a68',wood:'#7b5638'};
+let mapData = structuredClone(DEFAULT_MAP);
+let tool = 'select', selectedId = null;
+let cam = {x:0,y:0,scale:0.3};
+let drag = null, history = [], future = [];
+const cv = document.getElementById('map'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+const clone = o => JSON.parse(JSON.stringify(o));
+const uid = () => 'o' + Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+const selected = () => mapData.objects.find(o => o.id === selectedId) || null;
+const snapVal = v => $('snap').checked ? Math.round(v/20)*20 : Math.round(v);
+const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
+
+function setStatus(text) { $('status').textContent = text; }
+function pushHistory() {
+  history.push(JSON.stringify(mapData));
+  if (history.length > 80) history.shift();
+  future = []; updateButtons();
+}
+function restore(json) {
+  mapData = JSON.parse(json); selectedId = null; syncMapInputs(); renderProps(); draw(); updateButtons();
+}
+function updateButtons() {
+  $('undoBtn').disabled = !history.length;
+  $('redoBtn').disabled = !future.length;
+  const warnings = [];
+  if (!mapData.objects.some(o=>o.type==='spawn')) warnings.push('⚠️ Нет точки появления — сервер включит встроенную карту.');
+  if (!mapData.objects.some(o=>o.type==='pond')) warnings.push('💧 Нет пруда — мана у воды не будет ускоряться.');
+  if (mapData.objects.length > 600) warnings.push('⚠️ Слишком много объектов (больше 600).');
+  $('warnings').textContent = warnings.join(' ');
+}
+function syncMapInputs() {
+  $('mapName').value = mapData.name || 'Карта';
+  $('mapW').value = mapData.width; $('mapH').value = mapData.height;
+  updateButtons();
+}
+
+// --- палитра ---
+for (const [title, items] of GROUPS) {
+  const h = document.createElement('h2'); h.textContent = title; $('palette').appendChild(h);
+  for (const key of items) {
+    const b = document.createElement('button');
+    b.className = 'pal' + (key === tool ? ' active' : '');
+    b.textContent = LABELS[key]; b.dataset.tool = key;
+    b.onclick = () => {
+      tool = key;
+      document.querySelectorAll('.pal').forEach(x=>x.classList.toggle('active',x.dataset.tool===tool));
+      cv.classList.toggle('placing', tool !== 'select');
+      setStatus(tool === 'select' ? 'Кликни объект, чтобы выбрать и двигать.' : 'Кликни по карте, куда поставить: ' + LABELS[tool]);
+    };
+    $('palette').appendChild(b);
+  }
+}
+
+function makeObject(key,x,y) {
+  const o = {id:uid(), type:key, x:snapVal(x), y:snapVal(y)};
+  if (key.startsWith('zone_')) return {...o,type:'zone',kind:key.slice(5),x:snapVal(x-180),y:snapVal(y-70),w:360,h:140,order:20};
+  if (key==='temple') return {...o,x:snapVal(x-350),y:snapVal(y-300),w:700,h:600,order:10};
+  if (key==='cottage') return {...o,x:snapVal(x-230),y:snapVal(y-200),w:460,h:400,order:10};
+  if (key==='wall') return {...o,x:snapVal(x-120),y:snapVal(y-18),w:240,h:36,kind:'stonewall',side:'north'};
+  if (key==='pond') return {...o,rx:340,ry:250};
+  return o;
+}
+function clampObject(o) {
+  if (RECT_TYPES.has(o.type)) {
+    o.w = clamp(Math.round(o.w||100),24,2200); o.h = clamp(Math.round(o.h||100),24,1800);
+    o.x = clamp(Math.round(o.x),0,Math.max(0,mapData.width-o.w));
+    o.y = clamp(Math.round(o.y),0,Math.max(0,mapData.height-o.h));
+  } else if (o.type==='pond') {
+    o.rx = clamp(Math.round(o.rx||300),80,800); o.ry = clamp(Math.round(o.ry||220),60,600);
+    o.x = clamp(Math.round(o.x),80,mapData.width-80); o.y = clamp(Math.round(o.y),80,mapData.height-80);
+  } else {
+    o.x = clamp(Math.round(o.x),24,mapData.width-24); o.y = clamp(Math.round(o.y),24,mapData.height-24);
+  }
+  return o;
+}
+
+// --- координаты и камера ---
+function resize() {
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  cv.width = Math.round(r.width*dpr); cv.height = Math.round(r.height*dpr); draw();
+}
+function fit() {
+  const r = cv.getBoundingClientRect();
+  cam.scale = Math.min((r.width-40)/mapData.width,(r.height-40)/mapData.height);
+  cam.x = (r.width-mapData.width*cam.scale)/2;
+  cam.y = (r.height-mapData.height*cam.scale)/2;
+  draw();
+}
+const toWorld = (sx,sy) => ({x:(sx-cam.x)/cam.scale,y:(sy-cam.y)/cam.scale});
+const toScreen = (x,y) => ({x:cam.x+x*cam.scale,y:cam.y+y*cam.scale});
+function pointerPos(e) { const r=cv.getBoundingClientRect(); return {x:e.clientX-r.left,y:e.clientY-r.top}; }
+
+function objectBounds(o) {
+  if (RECT_TYPES.has(o.type)) return {x:o.x,y:o.y,w:o.w,h:o.h};
+  if (o.type==='pond') return {x:o.x-o.rx,y:o.y-o.ry,w:o.rx*2,h:o.ry*2};
+  const s = o.type==='tree'||o.type==='redtree' ? 95 : o.type==='arch' ? 110 : 55;
+  return {x:o.x-s/2,y:o.y-s,w:s,h:s};
+}
+function hitObject(wx,wy) {
+  // сначала обычные объекты, земля — последней, иначе большие зоны всё закрывают
+  const ordered = [...mapData.objects].reverse();
+  for (const pass of [0,1]) for (const o of ordered) {
+    if ((o.type==='zone') !== (pass===1)) continue;
+    const b = objectBounds(o);
+    if (o.type==='pond') {
+      if (((wx-o.x)/o.rx)**2 + ((wy-o.y)/o.ry)**2 <= 1) return o;
+    } else if (wx>=b.x && wx<=b.x+b.w && wy>=b.y && wy<=b.y+b.h) return o;
+  }
+  return null;
+}
+function resizeHandle(o) {
+  if (!o || !(RECT_TYPES.has(o.type)||o.type==='pond')) return null;
+  const b=objectBounds(o); return toScreen(b.x+b.w,b.y+b.h);
+}
+
+// --- отрисовка сверху, схематично, но с подписями ---
+function draw() {
+  const dpr = devicePixelRatio || 1;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const r=cv.getBoundingClientRect();
+  ctx.fillStyle='#17101f'; ctx.fillRect(0,0,r.width,r.height);
+  ctx.save(); ctx.translate(cam.x,cam.y); ctx.scale(cam.scale,cam.scale);
+  ctx.fillStyle='#4d6542'; ctx.fillRect(0,0,mapData.width,mapData.height);
+  // сетка 100
+  ctx.strokeStyle='rgba(255,255,255,.10)'; ctx.lineWidth=1/cam.scale;
+  ctx.beginPath();
+  for(let x=0;x<=mapData.width;x+=100){ctx.moveTo(x,0);ctx.lineTo(x,mapData.height);}
+  for(let y=0;y<=mapData.height;y+=100){ctx.moveTo(0,y);ctx.lineTo(mapData.width,y);}
+  ctx.stroke();
+
+  const zones=[...mapData.objects.filter(o=>o.type==='zone')].sort((a,b)=>(a.order||0)-(b.order||0));
+  for(const o of zones){
+    ctx.fillStyle=ZONE_COLORS[o.kind]||'#777'; ctx.fillRect(o.x,o.y,o.w,o.h);
+    ctx.strokeStyle='rgba(0,0,0,.25)'; ctx.strokeRect(o.x,o.y,o.w,o.h);
+    label(o.x+10,o.y+28,LABELS['zone_'+o.kind]||o.kind,24,'rgba(255,255,255,.75)');
+  }
+  for(const o of mapData.objects){
+    if(o.type==='zone') continue;
+    if(o.type==='pond'){
+      ctx.fillStyle='#8a7355'; ellipse(o.x,o.y,o.rx*1.07,o.ry*1.07);
+      ctx.fillStyle='#2d8aa0'; ellipse(o.x,o.y,o.rx,o.ry);
+      ctx.strokeStyle='#bfeaff'; ctx.lineWidth=4; ellipseStroke(o.x,o.y,o.rx,o.ry);
+      label(o.x,o.y,'💧 Пруд',34,'white',true);
+    } else if(o.type==='temple'||o.type==='cottage'){
+      ctx.fillStyle=o.type==='temple'?'#c9a184':'#a98a68'; ctx.fillRect(o.x,o.y,o.w,o.h);
+      ctx.fillStyle=o.type==='temple'?'#e5c3a5':'#d8bd96'; ctx.fillRect(o.x+36,o.y+36,o.w-72,o.h-72);
+      ctx.strokeStyle=o.type==='temple'?'#7c4a3a':'#5f4630'; ctx.lineWidth=18; ctx.strokeRect(o.x+9,o.y+9,o.w-18,o.h-18);
+      // проёмы: восток у обоих, юг у храма
+      ctx.fillStyle='#e5c3a5';
+      const ey=o.eastEntranceY||o.y+o.h/2; ctx.fillRect(o.x+o.w-22,ey-50,44,100);
+      if(o.type==='temple'){const sx=o.southEntranceX||o.x+o.w/2;ctx.fillRect(sx-60,o.y+o.h-22,120,44);}
+      label(o.x+o.w/2,o.y+52,o.type==='temple'?'🏛️ ХРАМ':'🏠 ДОМИК',38,'#4a2c20',true);
+    } else if(o.type==='wall'){
+      ctx.fillStyle=o.kind==='templewall'?'#c98d76':o.kind==='cottagewall'?'#9a7a5e':'#8d857c';
+      ctx.fillRect(o.x,o.y,o.w,o.h); ctx.strokeStyle='rgba(0,0,0,.45)';ctx.lineWidth=3;ctx.strokeRect(o.x,o.y,o.w,o.h);
+    } else {
+      const icon=ICONS[o.type]||'•';
+      ctx.fillStyle='rgba(0,0,0,.28)'; ellipse(o.x,o.y+8,o.type.includes('tree')?52:30,o.type.includes('tree')?18:10);
+      ctx.font=`${o.type.includes('tree')?92:o.type==='arch'?82:58}px system-ui`;
+      ctx.textAlign='center';ctx.textBaseline='bottom';ctx.fillText(icon,o.x,o.y+12);
+      if(o.type==='spawn') label(o.x,o.y+38,'появление',24,'#ffe9a8',true);
+    }
+  }
+  ctx.strokeStyle='#ffd39a';ctx.lineWidth=5;ctx.strokeRect(0,0,mapData.width,mapData.height);
+  const sel=selected();
+  if(sel){
+    const b=objectBounds(sel);
+    ctx.strokeStyle='#ffdf6b';ctx.lineWidth=4/cam.scale;ctx.setLineDash([14,9]);
+    ctx.strokeRect(b.x,b.y,b.w,b.h);ctx.setLineDash([]);
+    const h=resizeHandle(sel);
+    if(h){ctx.restore();ctx.fillStyle='#ffdf6b';ctx.strokeStyle='#5b3a00';ctx.lineWidth=2;
+      ctx.fillRect(h.x-8,h.y-8,16,16);ctx.strokeRect(h.x-8,h.y-8,16,16);return;}
+  }
+  ctx.restore();
+}
+function ellipse(x,y,rx,ry){ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);ctx.fill();}
+function ellipseStroke(x,y,rx,ry){ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);ctx.stroke();}
+function label(x,y,text,size,color,center){
+  ctx.font=`bold ${size}px system-ui`;ctx.textAlign=center?'center':'left';ctx.textBaseline='alphabetic';
+  ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillText(text,x+2,y+2);ctx.fillStyle=color;ctx.fillText(text,x,y);
+}
+
+// --- свойства выбранного объекта ---
+function renderProps() {
+  const o=selected(), box=$('props'); box.textContent='';
+  $('selectedInfo').textContent=o ? (LABELS[o.type]||o.type)+' · '+o.id : 'Ничего не выбрано. Кликни по объекту на карте.';
+  if(!o) return;
+  const fields=[['x','X'],['y','Y']];
+  if(RECT_TYPES.has(o.type)) fields.push(['w','Ширина'],['h','Высота']);
+  if(o.type==='pond') fields.push(['rx','Радиус по X'],['ry','Радиус по Y']);
+  if(o.type==='zone'||o.type==='temple'||o.type==='cottage') fields.push(['order','Порядок земли']);
+  for(const [key,title] of fields){
+    const l=document.createElement('label');l.textContent=title;
+    const input=document.createElement('input');input.type='number';input.value=Math.round(o[key]||0);
+    input.onchange=()=>{pushHistory();o[key]=Number(input.value);clampObject(o);renderProps();draw();};
+    l.appendChild(input);box.appendChild(l);
+  }
+  if(o.type==='zone'||o.type==='wall'){
+    const l=document.createElement('label');l.textContent=o.type==='zone'?'Тип земли':'Тип стены';
+    const sel=document.createElement('select');
+    const opts=o.type==='zone'?Object.keys(ZONE_COLORS):['stonewall','templewall','cottagewall','vinewall'];
+    for(const v of opts){const op=document.createElement('option');op.value=v;op.textContent=v;op.selected=o.kind===v;sel.appendChild(op);}
+    sel.onchange=()=>{pushHistory();o.kind=sel.value;draw();};
+    l.appendChild(sel);box.appendChild(l);
+  }
+  if(o.type==='wall'){
+    const l=document.createElement('label');l.textContent='Сторона / высота в игре';
+    const sel=document.createElement('select');
+    for(const [v,t] of [['north','Север — высокая'],['west','Запад — высокая'],['south','Юг — низкая'],['east','Восток — низкая']]){
+      const op=document.createElement('option');op.value=v;op.textContent=t;op.selected=o.side===v;sel.appendChild(op);
+    }
+    sel.onchange=()=>{pushHistory();o.side=sel.value;draw();};
+    l.appendChild(sel);box.appendChild(l);
+  }
+}
+function select(o){selectedId=o?o.id:null;renderProps();draw();}
+
+// --- мышь и касания ---
+cv.addEventListener('pointerdown',e=>{
+  cv.setPointerCapture(e.pointerId);
+  const p=pointerPos(e), w=toWorld(p.x,p.y);
+  if(tool!=='select'){
+    pushHistory();
+    const o=clampObject(makeObject(tool,w.x,w.y));
+    if(o.type==='pond') mapData.objects=mapData.objects.filter(x=>x.type!=='pond');
+    mapData.objects.push(o); select(o); updateButtons();
+    setStatus('Поставлено: '+(LABELS[o.type]||o.type)+'. Можно двигать перетаскиванием.');
+    if(!e.shiftKey) document.querySelector('[data-tool="select"]').click();
+    return;
+  }
+  const sel=selected(), h=resizeHandle(sel);
+  if(sel&&h&&Math.hypot(p.x-h.x,p.y-h.y)<16){
+    pushHistory(); drag={mode:'resize',id:sel.id,start:w,orig:clone(sel)}; return;
+  }
+  const hit=hitObject(w.x,w.y);
+  if(hit){
+    select(hit); pushHistory();
+    drag={mode:'move',id:hit.id,start:w,orig:clone(hit),moved:false};
+  } else {
+    select(null); drag={mode:'pan',start:p,cam:{...cam}};
+  }
+});
+cv.addEventListener('pointermove',e=>{
+  if(!drag)return;
+  const p=pointerPos(e),w=toWorld(p.x,p.y);
+  if(drag.mode==='pan'){cam.x=drag.cam.x+p.x-drag.start.x;cam.y=drag.cam.y+p.y-drag.start.y;draw();return;}
+  const o=mapData.objects.find(x=>x.id===drag.id);if(!o)return;
+  const dx=w.x-drag.start.x,dy=w.y-drag.start.y;
+  if(drag.mode==='move'){
+    o.x=snapVal(drag.orig.x+dx);o.y=snapVal(drag.orig.y+dy);drag.moved=true;
+    if(o.type==='temple'&&drag.orig.southEntranceX)o.southEntranceX=drag.orig.southEntranceX+(o.x-drag.orig.x);
+    if((o.type==='temple'||o.type==='cottage')&&drag.orig.eastEntranceY)o.eastEntranceY=drag.orig.eastEntranceY+(o.y-drag.orig.y);
+  } else if(drag.mode==='resize'){
+    if(o.type==='pond'){o.rx=snapVal(drag.orig.rx+dx);o.ry=snapVal(drag.orig.ry+dy);}
+    else{o.w=snapVal(drag.orig.w+dx);o.h=snapVal(drag.orig.h+dy);}
+  }
+  clampObject(o);renderProps();draw();
+});
+cv.addEventListener('pointerup',()=>{
+  if(drag&&drag.mode==='move'&&!drag.moved){history.pop();updateButtons();}
+  drag=null;
+});
+cv.addEventListener('wheel',e=>{
+  e.preventDefault();const p=pointerPos(e),before=toWorld(p.x,p.y);
+  cam.scale=clamp(cam.scale*(e.deltaY<0?1.12:0.89),0.05,2.5);
+  cam.x=p.x-before.x*cam.scale;cam.y=p.y-before.y*cam.scale;draw();
+},{passive:false});
+$('zoomIn').onclick=()=>{cam.scale=clamp(cam.scale*1.2,.05,2.5);draw();};
+$('zoomOut').onclick=()=>{cam.scale=clamp(cam.scale/1.2,.05,2.5);draw();};
+$('fitBtn').onclick=fit;
+
+// --- действия ---
+function rotateSelected(){
+  const o=selected();if(!o)return;pushHistory();
+  if(RECT_TYPES.has(o.type)){
+    const cx=o.x+o.w/2,cy=o.y+o.h/2;[o.w,o.h]=[o.h,o.w];o.x=cx-o.w/2;o.y=cy-o.h/2;
+    if(o.type==='wall')o.side=o.h>=o.w?'west':'north';
+  } else if(o.type==='pond'){[o.rx,o.ry]=[o.ry,o.rx];}
+  clampObject(o);renderProps();draw();
+}
+$('rotateBtn').onclick=rotateSelected;
+$('deleteBtn').onclick=()=>{const o=selected();if(!o)return;pushHistory();mapData.objects=mapData.objects.filter(x=>x.id!==o.id);select(null);updateButtons();};
+$('copyBtn').onclick=()=>{const o=selected();if(!o)return;pushHistory();const c=clone(o);c.id=uid();c.x+=60;c.y+=60;clampObject(c);mapData.objects.push(c);select(c);};
+$('frontBtn').onclick=()=>{const o=selected();if(!o)return;pushHistory();mapData.objects=mapData.objects.filter(x=>x.id!==o.id);mapData.objects.push(o);draw();};
+$('undoBtn').onclick=()=>{if(!history.length)return;future.push(JSON.stringify(mapData));restore(history.pop());};
+$('redoBtn').onclick=()=>{if(!future.length)return;history.push(JSON.stringify(mapData));restore(future.pop());};
+$('resetBtn').onclick=()=>{pushHistory();mapData=structuredClone(DEFAULT_MAP);selectedId=null;syncMapInputs();renderProps();fit();setStatus('Вернул исходную карту.');};
+for(const [id,key] of [['mapName','name'],['mapW','width'],['mapH','height']]){
+  $(id).onchange=()=>{pushHistory();mapData[key]=key==='name'?$(id).value:clamp(Number($(id).value)||mapData[key],key==='width'?800:600,key==='width'?6000:5000);mapData.objects.forEach(clampObject);syncMapInputs();fit();};
+}
+addEventListener('keydown',e=>{
+  if(e.target.matches('input,select,textarea'))return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();$('undoBtn').click();}
+  else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='y'){e.preventDefault();$('redoBtn').click();}
+  else if(e.key==='Delete'||e.key==='Backspace')$('deleteBtn').click();
+  else if(e.key.toLowerCase()==='r'||e.key.toLowerCase()==='к')rotateSelected();
+  else if(e.key.startsWith('Arrow')){
+    const o=selected();if(!o)return;e.preventDefault();pushHistory();
+    const d=e.shiftKey?20:5;
+    if(e.key==='ArrowLeft')o.x-=d;if(e.key==='ArrowRight')o.x+=d;
+    if(e.key==='ArrowUp')o.y-=d;if(e.key==='ArrowDown')o.y+=d;
+    clampObject(o);renderProps();draw();
+  }
+});
+
+// --- открыть и скачать ---
+$('openBtn').onclick=()=>$('fileInput').click();
+$('fileInput').onchange=async()=>{
+  const f=$('fileInput').files[0];if(!f)return;
+  try{
+    const data=JSON.parse(await f.text());
+    if(!data||!Array.isArray(data.objects))throw new Error('нет objects');
+    pushHistory();mapData=data;selectedId=null;syncMapInputs();renderProps();fit();
+    setStatus('Открыта карта из файла: '+(data.name||f.name));
+  }catch(err){setStatus('Не смог открыть файл: это не карта map.json.');}
+};
+$('downloadBtn').onclick=()=>{
+  mapData.objects.forEach(clampObject);
+  const blob=new Blob([JSON.stringify(mapData,null,2)+'\n'],{type:'application/json'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='map.json';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  setStatus('Скачал map.json. Теперь загрузи его в корень репозитория GitHub и нажми Commit changes.');
+};
+
+// сначала пробуем текущую карту сервера, локально — встроенную
+(async()=>{
+  syncMapInputs();renderProps();resize();fit();
+  try{
+    const res=await fetch('map.json',{cache:'no-store'});
+    if(res.ok){
+      const data=await res.json();
+      if(data&&Array.isArray(data.objects)){mapData=data;syncMapInputs();renderProps();fit();}
+    }
+    setStatus('Открыта текущая карта игры. Выбери объект слева или кликни существующий.');
+  }catch{
+    setStatus('Открыта встроенная карта. Можно редактировать и скачать map.json.');
+  }
+})();
+addEventListener('resize',resize);
+</script>
+</body>
+</html>

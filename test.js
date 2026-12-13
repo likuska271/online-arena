@@ -9,6 +9,20 @@ const WebSocket = require('ws');
 const PORT = 3456;
 const URL = `ws://127.0.0.1:${PORT}`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const http = require('http');
+function httpGet(port, pathName) {
+  return new Promise((resolve, reject) => {
+    http.get({host:'127.0.0.1',port,path:pathName}, res => {
+      let body=''; res.on('data',d=>body+=d); res.on('end',()=>resolve({status:res.statusCode,body}));
+    }).on('error',reject);
+  });
+}
+function clientAt(port) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+  const c = { ws, joined:null, state:null };
+  ws.on('message', raw => { const msg=JSON.parse(raw); if(msg.type==='joined')c.joined=msg; if(msg.type==='state')c.state=msg; });
+  c.open = new Promise(r=>ws.on('open',r)); c.send = obj=>ws.send(JSON.stringify(obj)); return c;
+}
 let failures = 0;
 function check(name, ok, extra = '') {
   console.log(`${ok ? '✓' : '✗ FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
@@ -364,6 +378,49 @@ async function waitFor(fn, timeout = 4000) {
     await sleep(200);
     check('в пруд зайти нельзя', pA().x < 1830, `x=${pA().x} (берег ~1810)`);
     A.ws.close(); B.ws.close();
+
+    // ===== Редактор карты: /editor, своя map.json и битая карта =====
+    const editorPage = await httpGet(PORT, '/editor');
+    check('редактор отдаётся по /editor', editorPage.status === 200 && /Редактор карты/.test(editorPage.body),
+      `HTTP ${editorPage.status}, ${editorPage.body.length} байт`);
+    const mapPage = await httpGet(PORT, '/map.json');
+    check('текущая карта отдаётся по /map.json', mapPage.status === 200 && JSON.parse(mapPage.body).objects.length > 50);
+
+    const customMap = JSON.parse(fs.readFileSync(path.join(__dirname,'map.json'),'utf8'));
+    customMap.name = 'Тестовая карта';
+    customMap.objects.push({id:'test-tree',type:'tree',x:1450,y:1080});
+    const customPath = '/tmp/online-arena-custom-map.json';
+    fs.writeFileSync(customPath, JSON.stringify(customMap));
+    const customServer = spawn('node',['server.js'],{cwd:__dirname,
+      env:{...process.env,PORT:'3457',MAP_FILE:customPath},stdio:'ignore'});
+    try {
+      await sleep(600);
+      const c = clientAt(3457); await c.open;
+      c.send({type:'create',name:'Картограф'});
+      await waitFor(()=>c.joined && c.state);
+      check('своя map.json применяется (дерево из редактора на карте)',
+        c.joined.map.walls.some(w=>w.kind==='tree' && w.x===1430 && w.y===1060));
+      for(let i=0;i<18;i++){c.send({type:'input',mx:1,my:0,aim:0,firing:false});await sleep(90);}
+      c.send({type:'input',mx:0,my:0,aim:0,firing:false}); await sleep(200);
+      const me=c.state.players[0];
+      check('дерево из своей карты блокирует движение', me.x < 1425, `x=${me.x} (ствол 1430..1470)`);
+      c.ws.close();
+    } finally { customServer.kill(); }
+
+    const brokenPath = '/tmp/online-arena-broken-map.json';
+    fs.writeFileSync(brokenPath, '{это не json');
+    const brokenServer = spawn('node',['server.js'],{cwd:__dirname,
+      env:{...process.env,PORT:'3458',MAP_FILE:brokenPath},stdio:'ignore'});
+    try {
+      await sleep(600);
+      const health = await httpGet(3458,'/health');
+      const c = clientAt(3458); await c.open;
+      c.send({type:'create',name:'Живучий'});
+      const joinedOk = await waitFor(()=>c.joined && c.joined.map.w===2600 && c.joined.map.pond);
+      check('битый map.json не роняет сервер, встроенная карта включена',
+        health.status===200 && health.body==='ok' && joinedOk);
+      c.ws.close();
+    } finally { brokenServer.kill(); }
   } finally {
     server.kill();
   }

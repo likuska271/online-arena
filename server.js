@@ -16,70 +16,572 @@ const COLORS = ['#a78bfa', '#f472b6', '#38bdf8', '#4ade80', '#fbbf24'];
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 // --- Карта: большой фэнтезийный мир в рисовке Ultima Online ---
-// Храм стихий в центре-севере, двор перед ним, прихрамный домик западнее,
-// лес вокруг, пруд на юго-востоке. Мировые координаты, клиент рисует
-// военную проекцию. Стены — прямоугольники: сквозь них нельзя пройти,
-// шары в них врезаются. Южные/восточные стены зданий клиент рисует низкими
-// (разрез как в UO), чтобы было видно внутрь.
-const MAP = { w: 2600, h: 2000 };
-const POND = { x: 2150, y: 1550, rx: 340, ry: 250 };
+// Карта лежит в map.json и редактируется страницей /editor. Сервер проверяет
+// файл при запуске: если map.json нет, он битый или в нём нет спавнов,
+// включается встроенная карта ниже и игра не падает.
+const DEFAULT_MAP_DATA = {
+  "version": 1,
+  "name": "Храм стихий",
+  "width": 2600,
+  "height": 2000,
+  "objects": [
+    {
+      "id": "o1",
+      "type": "zone",
+      "x": 0,
+      "y": 0,
+      "w": 2600,
+      "h": 2000,
+      "kind": "forestfloor",
+      "order": 0
+    },
+    {
+      "id": "o2",
+      "type": "zone",
+      "x": 220,
+      "y": 220,
+      "w": 2160,
+      "h": 1560,
+      "kind": "grass",
+      "order": 1
+    },
+    {
+      "id": "o3",
+      "type": "zone",
+      "x": 850,
+      "y": 850,
+      "w": 900,
+      "h": 600,
+      "kind": "stone",
+      "order": 2
+    },
+    {
+      "id": "o4",
+      "type": "zone",
+      "x": 1220,
+      "y": 850,
+      "w": 160,
+      "h": 900,
+      "kind": "dirt",
+      "order": 3
+    },
+    {
+      "id": "o5",
+      "type": "zone",
+      "x": 760,
+      "y": 930,
+      "w": 460,
+      "h": 110,
+      "kind": "dirt",
+      "order": 4
+    },
+    {
+      "id": "o6",
+      "type": "zone",
+      "x": 1300,
+      "y": 1450,
+      "w": 560,
+      "h": 110,
+      "kind": "dirt",
+      "order": 5
+    },
+    {
+      "id": "o7",
+      "type": "temple",
+      "x": 950,
+      "y": 250,
+      "w": 700,
+      "h": 600,
+      "southEntranceX": 1300,
+      "eastEntranceY": 570,
+      "order": 3.5
+    },
+    {
+      "id": "o8",
+      "type": "cottage",
+      "x": 300,
+      "y": 780,
+      "w": 460,
+      "h": 400,
+      "eastEntranceY": 980,
+      "order": 4.5
+    },
+    {
+      "id": "o9",
+      "type": "column",
+      "x": 1148,
+      "y": 458
+    },
+    {
+      "id": "o10",
+      "type": "column",
+      "x": 1448,
+      "y": 458
+    },
+    {
+      "id": "o11",
+      "type": "column",
+      "x": 1148,
+      "y": 678
+    },
+    {
+      "id": "o12",
+      "type": "column",
+      "x": 1448,
+      "y": 678
+    },
+    {
+      "id": "o13",
+      "type": "tree",
+      "x": 180,
+      "y": 180
+    },
+    {
+      "id": "o14",
+      "type": "tree",
+      "x": 420,
+      "y": 140
+    },
+    {
+      "id": "o15",
+      "type": "tree",
+      "x": 700,
+      "y": 220
+    },
+    {
+      "id": "o16",
+      "type": "redtree",
+      "x": 180,
+      "y": 520
+    },
+    {
+      "id": "o17",
+      "type": "tree",
+      "x": 520,
+      "y": 430
+    },
+    {
+      "id": "o18",
+      "type": "tree",
+      "x": 820,
+      "y": 300
+    },
+    {
+      "id": "o19",
+      "type": "tree",
+      "x": 1850,
+      "y": 220
+    },
+    {
+      "id": "o20",
+      "type": "tree",
+      "x": 2150,
+      "y": 160
+    },
+    {
+      "id": "o21",
+      "type": "tree",
+      "x": 2420,
+      "y": 300
+    },
+    {
+      "id": "o22",
+      "type": "tree",
+      "x": 1980,
+      "y": 520
+    },
+    {
+      "id": "o23",
+      "type": "redtree",
+      "x": 2320,
+      "y": 620
+    },
+    {
+      "id": "o24",
+      "type": "tree",
+      "x": 2480,
+      "y": 900
+    },
+    {
+      "id": "o25",
+      "type": "tree",
+      "x": 180,
+      "y": 1450
+    },
+    {
+      "id": "o26",
+      "type": "tree",
+      "x": 420,
+      "y": 1650
+    },
+    {
+      "id": "o27",
+      "type": "tree",
+      "x": 700,
+      "y": 1500
+    },
+    {
+      "id": "o28",
+      "type": "tree",
+      "x": 250,
+      "y": 1850
+    },
+    {
+      "id": "o29",
+      "type": "tree",
+      "x": 620,
+      "y": 1850
+    },
+    {
+      "id": "o30",
+      "type": "redtree",
+      "x": 950,
+      "y": 1750
+    },
+    {
+      "id": "o31",
+      "type": "tree",
+      "x": 1850,
+      "y": 1050
+    },
+    {
+      "id": "o32",
+      "type": "tree",
+      "x": 2250,
+      "y": 980
+    },
+    {
+      "id": "o33",
+      "type": "tree",
+      "x": 2480,
+      "y": 1250
+    },
+    {
+      "id": "o34",
+      "type": "tree",
+      "x": 1200,
+      "y": 1850
+    },
+    {
+      "id": "o35",
+      "type": "tree",
+      "x": 1550,
+      "y": 1750
+    },
+    {
+      "id": "o36",
+      "type": "tree",
+      "x": 820,
+      "y": 1250
+    },
+    {
+      "id": "o37",
+      "type": "redtree",
+      "x": 2050,
+      "y": 760
+    },
+    {
+      "id": "o38",
+      "type": "tree",
+      "x": 760,
+      "y": 620
+    },
+    {
+      "id": "o39",
+      "type": "tree",
+      "x": 1760,
+      "y": 420
+    },
+    {
+      "id": "o40",
+      "type": "tree",
+      "x": 1050,
+      "y": 120
+    },
+    {
+      "id": "o41",
+      "type": "tree",
+      "x": 1450,
+      "y": 130
+    },
+    {
+      "id": "o42",
+      "type": "tree",
+      "x": 350,
+      "y": 1250
+    },
+    {
+      "id": "o43",
+      "type": "arch",
+      "x": 1300,
+      "y": 832
+    },
+    {
+      "id": "o44",
+      "type": "statue",
+      "x": 1020,
+      "y": 1020
+    },
+    {
+      "id": "o45",
+      "type": "statue",
+      "x": 1580,
+      "y": 1020
+    },
+    {
+      "id": "o46",
+      "type": "brazier",
+      "x": 1080,
+      "y": 360
+    },
+    {
+      "id": "o47",
+      "type": "brazier",
+      "x": 1520,
+      "y": 360
+    },
+    {
+      "id": "o48",
+      "type": "brazier",
+      "x": 1080,
+      "y": 740
+    },
+    {
+      "id": "o49",
+      "type": "brazier",
+      "x": 1520,
+      "y": 740
+    },
+    {
+      "id": "o50",
+      "type": "brazier",
+      "x": 1130,
+      "y": 915
+    },
+    {
+      "id": "o51",
+      "type": "brazier",
+      "x": 1470,
+      "y": 915
+    },
+    {
+      "id": "o52",
+      "type": "lantern",
+      "x": 900,
+      "y": 900
+    },
+    {
+      "id": "o53",
+      "type": "lantern",
+      "x": 1700,
+      "y": 900
+    },
+    {
+      "id": "o54",
+      "type": "lantern",
+      "x": 900,
+      "y": 1400
+    },
+    {
+      "id": "o55",
+      "type": "lantern",
+      "x": 1700,
+      "y": 1400
+    },
+    {
+      "id": "o56",
+      "type": "lantern",
+      "x": 820,
+      "y": 895
+    },
+    {
+      "id": "o57",
+      "type": "lantern",
+      "x": 1780,
+      "y": 1405
+    },
+    {
+      "id": "o58",
+      "type": "barrels",
+      "x": 430,
+      "y": 900
+    },
+    {
+      "id": "o59",
+      "type": "barrels",
+      "x": 1620,
+      "y": 1300
+    },
+    {
+      "id": "o60",
+      "type": "barrels",
+      "x": 650,
+      "y": 1080
+    },
+    {
+      "id": "o61",
+      "type": "pond",
+      "x": 2150,
+      "y": 1550,
+      "rx": 340,
+      "ry": 250
+    },
+    {
+      "id": "o62",
+      "type": "spawn",
+      "x": 1300,
+      "y": 1080
+    },
+    {
+      "id": "o63",
+      "type": "spawn",
+      "x": 530,
+      "y": 980
+    },
+    {
+      "id": "o64",
+      "type": "spawn",
+      "x": 350,
+      "y": 350
+    },
+    {
+      "id": "o65",
+      "type": "spawn",
+      "x": 1760,
+      "y": 1550
+    },
+    {
+      "id": "o66",
+      "type": "spawn",
+      "x": 1300,
+      "y": 560
+    }
+  ]
+};
+const MAP_POINT_TYPES = new Set(['tree','redtree','column','arch','statue','brazier','lantern','barrels','spawn']);
+const MAP_RECT_TYPES = new Set(['zone','wall','temple','cottage']);
+const MAP_ZONE_KINDS = new Set(['forestfloor','grass','stone','dirt','templefloor','wood']);
+const MAP_WALL_KINDS = new Set(['templewall','cottagewall','stonewall','vinewall']);
+const MAP_SIDES = new Set(['north','west','east','south']);
+const clampNum = (v, lo, hi, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+};
+function sanitizeMapData(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.objects)) return null;
+  const width = clampNum(raw.width, 800, 6000, NaN);
+  const height = clampNum(raw.height, 600, 5000, NaN);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || raw.objects.length > 600) return null;
+  const objects = [];
+  let ponds = 0, zones = 0, spawns = 0;
+  for (const [index, o] of raw.objects.entries()) {
+    if (!o || typeof o !== 'object' || typeof o.type !== 'string') continue;
+    const base = { id: String(o.id || ('o' + (index + 1))).slice(0, 40), type: o.type };
+    if (MAP_POINT_TYPES.has(o.type)) {
+      if (o.type === 'spawn' && ++spawns > 20) continue;
+      objects.push({ ...base,
+        x: Math.round(clampNum(o.x, 24, width - 24, width / 2)),
+        y: Math.round(clampNum(o.y, 24, height - 24, height / 2)) });
+    } else if (MAP_RECT_TYPES.has(o.type)) {
+      const minW = (o.type === 'temple' || o.type === 'cottage') ? 240 : 24;
+      const minH = (o.type === 'temple' || o.type === 'cottage') ? 200 : 24;
+      const w = Math.round(clampNum(o.w, minW, Math.min(width, 2200), minW));
+      const h = Math.round(clampNum(o.h, minH, Math.min(height, 1800), minH));
+      const obj = { ...base, w, h,
+        x: Math.round(clampNum(o.x, 0, Math.max(0, width - w), 0)),
+        y: Math.round(clampNum(o.y, 0, Math.max(0, height - h), 0)) };
+      if (o.type === 'zone') {
+        if (++zones > 120 || !MAP_ZONE_KINDS.has(o.kind)) continue;
+        obj.kind = o.kind;
+        obj.order = clampNum(o.order, -100, 1000, index);
+      }
+      if (o.type === 'wall') {
+        obj.kind = MAP_WALL_KINDS.has(o.kind) ? o.kind : 'stonewall';
+        obj.side = MAP_SIDES.has(o.side) ? o.side : (obj.h >= obj.w ? 'west' : 'north');
+      }
+      if (o.type === 'temple' || o.type === 'cottage') {
+        obj.order = clampNum(o.order, -100, 1000, index);
+        if (Number.isFinite(Number(o.southEntranceX))) obj.southEntranceX = Math.round(clampNum(o.southEntranceX, obj.x + 90, obj.x + obj.w - 90, obj.x + obj.w / 2));
+        if (Number.isFinite(Number(o.eastEntranceY))) obj.eastEntranceY = Math.round(clampNum(o.eastEntranceY, obj.y + 80, obj.y + obj.h - 80, obj.y + obj.h / 2));
+      }
+      objects.push(obj);
+    } else if (o.type === 'pond') {
+      if (++ponds > 1) continue;
+      objects.push({ ...base,
+        x: Math.round(clampNum(o.x, 80, width - 80, width / 2)),
+        y: Math.round(clampNum(o.y, 80, height - 80, height / 2)),
+        rx: Math.round(clampNum(o.rx, 80, 800, 300)),
+        ry: Math.round(clampNum(o.ry, 60, 600, 220)) });
+    }
+    // неизвестные типы просто пропускаем
+  }
+  if (!objects.some(o => o.type === 'spawn')) return null;
+  return { version: 1, name: String(raw.name || 'Карта').slice(0, 60), width, height, objects };
+}
+function buildingWalls(o) {
+  const kind = o.type === 'temple' ? 'templewall' : 'cottagewall';
+  const t = 36, walls = [
+    { x:o.x, y:o.y, w:o.w, h:t, kind, side:'north' },
+    { x:o.x, y:o.y, w:t, h:o.h, kind, side:'west' },
+  ];
+  // восточная стена с проёмом
+  const ey = o.eastEntranceY || (o.y + o.h / 2), gap = 100;
+  const e1 = Math.max(0, (ey - gap / 2) - o.y), e2y = ey + gap / 2;
+  if (e1 > 0) walls.push({ x:o.x + o.w - t, y:o.y, w:t, h:e1, kind, side:'east' });
+  if (o.y + o.h - e2y > 0) walls.push({ x:o.x + o.w - t, y:e2y, w:t, h:o.y + o.h - e2y, kind, side:'east' });
+  if (o.type === 'temple') {
+    // южная стена храма с широким входом под аркой
+    const sx = o.southEntranceX || (o.x + o.w / 2), sgap = 120;
+    const s1 = Math.max(0, (sx - sgap / 2) - o.x), s2x = sx + sgap / 2;
+    if (s1 > 0) walls.push({ x:o.x, y:o.y + o.h - t, w:s1, h:t, kind, side:'south' });
+    if (o.x + o.w - s2x > 0) walls.push({ x:s2x, y:o.y + o.h - t, w:o.x + o.w - s2x, h:t, kind, side:'south' });
+  } else {
+    walls.push({ x:o.x, y:o.y + o.h - t, w:o.w, h:t, kind, side:'south' });
+  }
+  return walls;
+}
+function deriveMap(data) {
+  const walls = [], decor = [], zones = [], spawns = [];
+  let pond = null;
+  for (const o of data.objects) {
+    if (o.type === 'zone') zones.push({ x:o.x, y:o.y, w:o.w, h:o.h, kind:o.kind, order:o.order });
+    else if (o.type === 'temple' || o.type === 'cottage') {
+      walls.push(...buildingWalls(o));
+      zones.push({ x:o.x, y:o.y, w:o.w, h:o.h,
+        kind:o.type === 'temple' ? 'templefloor' : 'wood', order:o.order });
+    }
+    else if (o.type === 'wall') walls.push({ x:o.x, y:o.y, w:o.w, h:o.h, kind:o.kind, side:o.side });
+    else if (o.type === 'tree' || o.type === 'redtree')
+      walls.push({ x:o.x - 20, y:o.y - 20, w:40, h:40, kind:o.type });
+    else if (o.type === 'column') walls.push({ x:o.x - 28, y:o.y - 28, w:56, h:56, kind:'column' });
+    else if (o.type === 'pond') pond = { x:o.x, y:o.y, rx:o.rx, ry:o.ry };
+    else if (o.type === 'spawn') spawns.push({ x:o.x, y:o.y });
+    else decor.push({ kind:o.type, x:o.x, y:o.y });
+  }
+  zones.sort((a, b) => a.order - b.order);
+  return { map:{ w:data.width, h:data.height }, walls, decor, zones, spawns, pond };
+}
+function loadMapData() {
+  const file = process.env.MAP_FILE || path.join(__dirname, 'map.json');
+  try {
+    const data = sanitizeMapData(JSON.parse(fs.readFileSync(file, 'utf8')));
+    if (data) { console.log('Карта загружена из map.json:', data.name); return data; }
+    console.warn('map.json не прошёл проверку — включена встроенная карта');
+  } catch (e) {
+    console.warn('map.json не найден или битый — включена встроенная карта');
+  }
+  return sanitizeMapData(JSON.parse(JSON.stringify(DEFAULT_MAP_DATA)));
+}
+const MAP_DATA = loadMapData();
+const derivedMap = deriveMap(MAP_DATA);
+const MAP = derivedMap.map;
+const WALLS = derivedMap.walls;
+const DECOR = derivedMap.decor;
+const ZONES = derivedMap.zones;
+const SPAWNS = derivedMap.spawns;
+const POND = derivedMap.pond;
 const POND_MANA_MULT = 2;       // у пруда мана регенится в 2 раза быстрее
 const POND_AURA = 190;          // насколько от берега действует аура пруда
-const TREES = [
-  [180,180],[420,140],[700,220],[180,520],[520,430],[820,300],
-  [1850,220],[2150,160],[2420,300],[1980,520],[2320,620],[2480,900],
-  [180,1450],[420,1650],[700,1500],[250,1850],[620,1850],[950,1750],
-  [1850,1050],[2250,980],[2480,1250],[1200,1850],[1550,1750],[820,1250],
-  [2050,760],[760,620],[1760,420],[1050,120],[1450,130],[350,1250],
-].map(([x,y],i)=>({x:x-20,y:y-20,w:40,h:40,kind:i%7===3?'redtree':'tree'}));
-const WALLS = [
-  // храм: x 950..1650, y 250..850; вход с юга и с востока
-  {x:950,y:250,w:700,h:36,kind:'templewall',side:'north'},
-  {x:950,y:250,w:36,h:600,kind:'templewall',side:'west'},
-  {x:1614,y:250,w:36,h:270,kind:'templewall',side:'east'},
-  {x:1614,y:620,w:36,h:230,kind:'templewall',side:'east'},
-  {x:950,y:814,w:290,h:36,kind:'templewall',side:'south'},
-  {x:1360,y:814,w:290,h:36,kind:'templewall',side:'south'},
-  // колонны храма
-  {x:1120,y:430,w:56,h:56,kind:'column'},{x:1420,y:430,w:56,h:56,kind:'column'},
-  {x:1120,y:650,w:56,h:56,kind:'column'},{x:1420,y:650,w:56,h:56,kind:'column'},
-  // прихрамный домик: x 300..760, y 780..1180; вход с востока
-  {x:300,y:780,w:460,h:36,kind:'cottagewall',side:'north'},
-  {x:300,y:780,w:36,h:400,kind:'cottagewall',side:'west'},
-  {x:724,y:780,w:36,h:150,kind:'cottagewall',side:'east'},
-  {x:724,y:1030,w:36,h:150,kind:'cottagewall',side:'east'},
-  {x:300,y:1144,w:460,h:36,kind:'cottagewall',side:'south'},
-  ...TREES,
-];
-const DECOR = [
-  {kind:'arch',x:1300,y:832},{kind:'statue',x:1020,y:1020},{kind:'statue',x:1580,y:1020},
-  {kind:'brazier',x:1080,y:360},{kind:'brazier',x:1520,y:360},
-  {kind:'brazier',x:1080,y:740},{kind:'brazier',x:1520,y:740},
-  {kind:'brazier',x:1130,y:915},{kind:'brazier',x:1470,y:915},
-  {kind:'lantern',x:900,y:900},{kind:'lantern',x:1700,y:900},
-  {kind:'lantern',x:900,y:1400},{kind:'lantern',x:1700,y:1400},
-  {kind:'lantern',x:820,y:895},{kind:'lantern',x:1780,y:1405},
-  {kind:'barrels',x:430,y:900},{kind:'barrels',x:1620,y:1300},
-  {kind:'barrels',x:650,y:1080},
-];
-const SPAWNS = [
-  {x:1300,y:1080},  // двор перед храмом
-  {x:530,y:980},    // прихрамный домик
-  {x:350,y:350},    // лес
-  {x:1760,y:1550},  // берег пруда
-  {x:1300,y:560},   // храм
-];
-// зоны пола для текстур на клиенте (рисуются по порядку)
-const ZONES = [
-  {x:0,y:0,w:2600,h:2000,kind:'forestfloor'},
-  {x:220,y:220,w:2160,h:1560,kind:'grass'},
-  {x:850,y:850,w:900,h:600,kind:'stone'},       // двор
-  {x:950,y:250,w:700,h:600,kind:'templefloor'}, // храм
-  {x:300,y:780,w:460,h:400,kind:'wood'},        // домик
-  {x:1220,y:850,w:160,h:900,kind:'dirt'},       // дорожка от храма на юг
-  {x:760,y:930,w:460,h:110,kind:'dirt'},         // дорожка к домику
-  {x:1300,y:1450,w:560,h:110,kind:'dirt'},       // дорожка к пруду
-];
 
 // --- Магия: 4 стихии. Цена маны и кулдаун (КД) в мс ---
 const SPELLS = {
@@ -165,14 +667,11 @@ function pointInRect(x, y, rect, pad = 0) {
   return x >= rect.x - pad && x <= rect.x + rect.w + pad &&
          y >= rect.y - pad && y <= rect.y + rect.h + pad;
 }
-function pondDist(x, y) {
-  return Math.hypot((x - POND.x) / POND.rx, (y - POND.y) / POND.ry);
-}
 function inPond(x, y, pad = 0) {
-  return Math.hypot((x - POND.x) / (POND.rx + pad), (y - POND.y) / (POND.ry + pad)) < 1;
+  return !!POND && Math.hypot((x - POND.x) / (POND.rx + pad), (y - POND.y) / (POND.ry + pad)) < 1;
 }
 function nearPond(x, y) {
-  return Math.hypot((x - POND.x) / (POND.rx + POND_AURA), (y - POND.y) / (POND.ry + POND_AURA)) <= 1;
+  return !!POND && Math.hypot((x - POND.x) / (POND.rx + POND_AURA), (y - POND.y) / (POND.ry + POND_AURA)) <= 1;
 }
 function obstacles(room) {
   // стены карты + поднятые магами каменные стенки
@@ -269,11 +768,19 @@ function damagePlayer(room, p, dmg, attackerId, now) {
 
 // --- HTTP: раздаём клиент, чтобы один сервис обслуживал и страницу, и WebSocket ---
 const indexHtml = fs.readFileSync(path.join(__dirname, 'index.html'));
+let editorHtml = null;
+try { editorHtml = fs.readFileSync(path.join(__dirname, 'editor.html')); } catch {}
 const httpServer = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
   if (url === '/' || url === '/index.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
     res.end(indexHtml);
+  } else if ((url === '/editor' || url === '/editor.html') && editorHtml) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(editorHtml);
+  } else if (url === '/map.json') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify(MAP_DATA, null, 2));
   } else if (url === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');
