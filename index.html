@@ -1028,14 +1028,41 @@ function stepPred(dt) {
       normalizeAngle(pred.angle) < 0.42) {
     pred.angle = Math.min(pred.angle + 0.28*dt, pred.angle + (0.42 - normalizeAngle(pred.angle)));
   }
+  // Воздушная подушка у земли на скорости — как на сервере: раскрытые
+  // крылья и нормальный угол, чем быстрее, тем выше держится дракон.
+  const cushionAngleDeg = normalizeAngle(pred.angle)*180/Math.PI;
+  if (pred.tuckAmount <= 0.55 && cushionAngleDeg <= 34 && pred.vy > 0) {
+    const sf = Math.min(1, Math.max(0, (speed-450)/750));
+    if (sf > 0) {
+      const dist = GROUND_Y - pred.y;
+      const cushionHeight = 30 + 50*sf;
+      const zone = cushionHeight + 120;
+      if (dist < zone) {
+        const frac = Math.min(1, Math.max(0, (dist-cushionHeight)/120));
+        const capVy = 15 + 240*frac;
+        if (pred.vy > capVy) pred.vy += (capVy-pred.vy)*Math.min(1,(4+7*sf)*dt);
+        if (dist < cushionHeight) pred.vy -= 30*(cushionHeight-dist)*sf*dt;
+        const forwardVx = Math.sqrt(Math.max(0, speed*speed - pred.vy*pred.vy));
+        if (forwardVx > pred.vx) pred.vx = forwardVx; // снижение -> вперёд, разгон цел
+      }
+    }
+  }
   pred.x += pred.vx*dt; pred.y += pred.vy*dt;
-  if (pred.y >= GROUND_Y-12) { // мягкий отскок, сервер потом поправит
-    pred.y = GROUND_Y-12;
-    const norm = normalizeAngle(pred.angle);
-    if (norm*180/Math.PI > 24 || pred.tuckAmount > 0.55) {
+  // Порог жёсткой посадки растёт со скоростью (24..38°), мягкое касание
+  // на скорости начинается выше пола — всё как на сервере.
+  const impactSpeed = Math.hypot(pred.vx,pred.vy);
+  const roughAngleDeg = 24 + 14*Math.min(1, Math.max(0, (impactSpeed-380)/900));
+  const norm = normalizeAngle(pred.angle);
+  const predAngleRough = norm*180/Math.PI > roughAngleDeg;
+  const predTuckRough = pred.tuckAmount > 0.55;
+  const softContactDist = (!predAngleRough && !predTuckRough)
+    ? 12 + 18*Math.min(1, Math.max(0, (impactSpeed-500)/700)) : 12;
+  if (pred.y >= GROUND_Y-softContactDist) { // мягкий отскок, сервер потом поправит
+    pred.y = GROUND_Y-softContactDist;
+    if (predAngleRough || predTuckRough) {
       pred.vx = Math.max(pred.vx*0.52,230); pred.vy = -210; pred.angle = -0.18;
     } else {
-      pred.vy = -Math.max(Math.abs(pred.vy)*0.85,220);
+      pred.vy = -Math.min(340, Math.max(Math.abs(pred.vy)*0.55,220));
       pred.angle = Math.min(norm,-0.15);
     }
   }

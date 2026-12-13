@@ -489,6 +489,30 @@ function updatePlayer(room, p, dt) {
     p.angle = Math.min(p.angle + 0.28 * dt, p.angle + (0.42 - normalizeAngle(p.angle)));
   }
 
+  // Воздушная подушка у земли на скорости (идея Анжелики): чем быстрее
+  // летит дракон, тем дальше от земли он держится и тем раньше начинается
+  // скольжение. Работает только с раскрытыми крыльями и нормальным углом:
+  // крутой нос в землю и прижатые крылья подушка не спасает. Клиентское
+  // предсказание считает так же, иначе картинка спорила бы с сервером.
+  const cushionAngleDeg = normalizeAngle(p.angle) * 180 / Math.PI;
+  if (p.tuckAmount <= 0.55 && cushionAngleDeg <= 34 && p.vy > 0) {
+    const sf = Math.min(1, Math.max(0, (speed - 450) / 750));
+    if (sf > 0) {
+      const dist = GROUND_Y - p.y;
+      const cushionHeight = 30 + 50 * sf; // высота подушки: 30..80 px
+      const zone = cushionHeight + 120;
+      if (dist < zone) {
+        const frac = Math.min(1, Math.max(0, (dist - cushionHeight) / 120));
+        const capVy = 15 + 240 * frac; // у земли скорость снижения почти ноль
+        if (p.vy > capVy) p.vy += (capVy - p.vy) * Math.min(1, (4 + 7 * sf) * dt);
+        if (dist < cushionHeight) p.vy -= 30 * (cushionHeight - dist) * sf * dt;
+        // Скорость снижения переходит в скорость вперёд: разгон не тает.
+        const forwardVx = Math.sqrt(Math.max(0, speed * speed - p.vy * p.vy));
+        if (forwardVx > p.vx) p.vx = forwardVx;
+      }
+    }
+  }
+
   p.x += p.vx * dt;
   p.y += p.vy * dt;
 
@@ -542,15 +566,26 @@ function updatePlayer(room, p, dt) {
     p.wasDescendingInSkim = false;
   }
 
-  if (p.y >= GROUND_Y - 12) {
-    p.y = GROUND_Y - 12;
+  // Порог жёсткой посадки растёт со скоростью (24° на обычной, до 38° на
+  // большой): на скорости угол у сервера отстаёт от картинки игрока на
+  // пинг, и «окей угол» превращался в удар. Крутой нос (> порога) и
+  // прижатые крылья по-прежнему жёсткая посадка.
+  const impactSpeed = Math.hypot(p.vx, p.vy);
+  const impactSpeedT = Math.min(1, Math.max(0, (impactSpeed - 380) / 900));
+  const roughAngleDeg = 24 + 14 * impactSpeedT;
+  const impactAngleDeg = normAngle * 180 / Math.PI;
+  const angleRough = impactAngleDeg > roughAngleDeg;
+  const tuckRough = p.tuckAmount > 0.55;
+  // Мягкое касание на скорости начинается выше пола (подушка): до +18 px.
+  const softContactDist = (!upsideDown && !angleRough && !tuckRough)
+    ? 12 + 18 * Math.min(1, Math.max(0, (impactSpeed - 500) / 700))
+    : 12;
+  if (p.y >= GROUND_Y - softContactDist) {
+    p.y = GROUND_Y - softContactDist;
     if (upsideDown) {
       killPlayer(room, p, '💀 УПАЛ НА СПИНУ!', '💀 LANDED ON YOUR BACK!', 'landedBack');
       return;
     }
-    const impactAngleDeg = normAngle * 180 / Math.PI;
-    const angleRough = impactAngleDeg > 24;
-    const tuckRough = p.tuckAmount > 0.55;
     if (angleRough) {
       // Крутой нос в землю — жёсткая посадка сразу, окно задержки тут не спасает.
       p.landingGrace = null;
@@ -570,8 +605,9 @@ function updatePlayer(room, p, dt) {
       if (!p.alive) return;
     } else {
       // Крылья раздвинуты (ввод уже дошёл, tuckAmount просто не успел
-      // расправиться) или всё чисто — мягкое скольжение.
-      p.vy = -Math.max(Math.abs(p.vy) * 0.85, 220);
+      // расправиться) или всё чисто — мягкое скольжение. Отскок на скорости
+      // мягче (0,55 вместо 0,85): подушка скользит, а не подбрасывает.
+      p.vy = -Math.min(340, Math.max(Math.abs(p.vy) * 0.55, 220));
       p.angle = Math.min(normAngle, -0.15);
       softGroundSkim(room, p);
     }
@@ -1005,6 +1041,12 @@ wss.on('connection', (ws) => {
           p.y = GROUND_Y - 14; p.vx = 600; p.vy = 320;
           if (msg.mode === 'steep') {
             p.angle = 0.7; p.tuckAmount = 0;
+            p.input = { left: false, right: false, tuck: false };
+          } else if (msg.mode === 'fast') {
+            // Большая скорость, угол 30° вниз, крылья раскрыты: подушка и
+            // порог от скорости должны дать скольжение, а не удар.
+            p.y = GROUND_Y - 90; p.vx = 1150; p.vy = 380;
+            p.angle = 0.52; p.tuckAmount = 0;
             p.input = { left: false, right: false, tuck: false };
           } else {
             p.angle = 0; p.tuckAmount = 1; p.tuckDuration = 1;
