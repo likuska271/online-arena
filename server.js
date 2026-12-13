@@ -15,34 +15,70 @@ const CHAT_INTERVAL_MS = 500;
 const COLORS = ['#a78bfa', '#f472b6', '#38bdf8', '#4ade80', '#fbbf24'];
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
-// --- Карта: три зала на одной карте (мировые координаты, вид сверху;
-// клиент рисует её в изометрии, как в Ultima Online) ---
-// Западный каменный зал | центральный двор с травой | восточный зал с колоннами.
-// Стены — прямоугольники-препятствия: сквозь них нельзя пройти, шары в них врезаются.
-const MAP = { w: 1600, h: 1200 };
+// --- Карта: большой фэнтезийный мир в рисовке Ultima Online ---
+// Храм стихий в центре-севере, двор перед ним, прихрамный домик западнее,
+// лес вокруг, пруд на юго-востоке. Мировые координаты, клиент рисует
+// военную проекцию. Стены — прямоугольники: сквозь них нельзя пройти,
+// шары в них врезаются. Южные/восточные стены зданий клиент рисует низкими
+// (разрез как в UO), чтобы было видно внутрь.
+const MAP = { w: 2600, h: 2000 };
+const POND = { x: 2150, y: 1550, rx: 340, ry: 250 };
+const POND_MANA_MULT = 2;       // у пруда мана регенится в 2 раза быстрее
+const POND_AURA = 190;          // насколько от берега действует аура пруда
+const TREES = [
+  [180,180],[420,140],[700,220],[180,520],[520,430],[820,300],
+  [1850,220],[2150,160],[2420,300],[1980,520],[2320,620],[2480,900],
+  [180,1450],[420,1650],[700,1500],[250,1850],[620,1850],[950,1750],
+  [1850,1050],[2250,980],[2480,1250],[1200,1850],[1550,1750],[820,1250],
+  [2050,760],[760,620],[1760,420],[1050,120],[1450,130],[350,1250],
+].map(([x,y],i)=>({x:x-20,y:y-20,w:40,h:40,kind:i%7===3?'redtree':'tree'}));
 const WALLS = [
-  // перегородки между залами, с дверными проёмами по центру (y 520..680)
-  { x: 519, y: 0, w: 28, h: 520 }, { x: 519, y: 680, w: 28, h: 520 },
-  { x: 1053, y: 0, w: 28, h: 520 }, { x: 1053, y: 680, w: 28, h: 520 },
-  // поперечные стены в боковых залах (проход у перегородки)
-  { x: 0, y: 586, w: 330, h: 28 },
-  { x: 1270, y: 586, w: 330, h: 28 },
-  // колонны восточного зала
-  { x: 1200, y: 240, w: 56, h: 56 }, { x: 1400, y: 240, w: 56, h: 56 },
-  { x: 1200, y: 900, w: 56, h: 56 }, { x: 1400, y: 900, w: 56, h: 56 },
-  // колонны западного зала
-  { x: 140, y: 240, w: 56, h: 56 }, { x: 340, y: 900, w: 56, h: 56 },
-  // деревья во дворе (стволы-препятствия)
-  { x: 640, y: 220, w: 36, h: 36 }, { x: 920, y: 220, w: 36, h: 36 },
-  { x: 640, y: 940, w: 36, h: 36 }, { x: 920, y: 940, w: 36, h: 36 },
+  // храм: x 950..1650, y 250..850; вход с юга и с востока
+  {x:950,y:250,w:700,h:36,kind:'templewall',side:'north'},
+  {x:950,y:250,w:36,h:600,kind:'templewall',side:'west'},
+  {x:1614,y:250,w:36,h:270,kind:'templewall',side:'east'},
+  {x:1614,y:620,w:36,h:230,kind:'templewall',side:'east'},
+  {x:950,y:814,w:290,h:36,kind:'templewall',side:'south'},
+  {x:1360,y:814,w:290,h:36,kind:'templewall',side:'south'},
+  // колонны храма
+  {x:1120,y:430,w:56,h:56,kind:'column'},{x:1420,y:430,w:56,h:56,kind:'column'},
+  {x:1120,y:650,w:56,h:56,kind:'column'},{x:1420,y:650,w:56,h:56,kind:'column'},
+  // прихрамный домик: x 300..760, y 780..1180; вход с востока
+  {x:300,y:780,w:460,h:36,kind:'cottagewall',side:'north'},
+  {x:300,y:780,w:36,h:400,kind:'cottagewall',side:'west'},
+  {x:724,y:780,w:36,h:150,kind:'cottagewall',side:'east'},
+  {x:724,y:1030,w:36,h:150,kind:'cottagewall',side:'east'},
+  {x:300,y:1144,w:460,h:36,kind:'cottagewall',side:'south'},
+  ...TREES,
+];
+const DECOR = [
+  {kind:'arch',x:1300,y:850},{kind:'statue',x:1020,y:1020},{kind:'statue',x:1580,y:1020},
+  {kind:'brazier',x:1080,y:360},{kind:'brazier',x:1520,y:360},
+  {kind:'brazier',x:1080,y:740},{kind:'brazier',x:1520,y:740},
+  {kind:'brazier',x:1300,y:920},
+  {kind:'lantern',x:900,y:900},{kind:'lantern',x:1700,y:900},
+  {kind:'lantern',x:900,y:1400},{kind:'lantern',x:1700,y:1400},
+  {kind:'lantern',x:820,y:980},{kind:'lantern',x:1780,y:1500},
+  {kind:'barrels',x:430,y:900},{kind:'barrels',x:1620,y:1300},
+  {kind:'barrels',x:650,y:1080},
 ];
 const SPAWNS = [
-  { x: 180, y: 200 }, { x: 1420, y: 200 }, { x: 180, y: 1000 },
-  { x: 1420, y: 1000 }, { x: 800, y: 600 },
+  {x:1300,y:1080},  // двор перед храмом
+  {x:530,y:980},    // прихрамный домик
+  {x:350,y:350},    // лес
+  {x:1760,y:1550},  // берег пруда
+  {x:1300,y:560},   // храм
 ];
-// зоны пола для отрисовки на клиенте
+// зоны пола для текстур на клиенте (рисуются по порядку)
 const ZONES = [
-  { x: 0, w: 533, kind: 'stone' }, { x: 533, w: 534, kind: 'grass' }, { x: 1067, w: 533, kind: 'hall' },
+  {x:0,y:0,w:2600,h:2000,kind:'forestfloor'},
+  {x:220,y:220,w:2160,h:1560,kind:'grass'},
+  {x:850,y:850,w:900,h:600,kind:'stone'},       // двор
+  {x:950,y:250,w:700,h:600,kind:'templefloor'}, // храм
+  {x:300,y:780,w:460,h:400,kind:'wood'},        // домик
+  {x:1220,y:850,w:160,h:900,kind:'dirt'},       // дорожка от храма на юг
+  {x:760,y:930,w:460,h:110,kind:'dirt'},         // дорожка к домику
+  {x:1300,y:1450,w:560,h:110,kind:'dirt'},       // дорожка к пруду
 ];
 
 // --- Магия: 4 стихии. Цена маны и кулдаун (КД) в мс ---
@@ -126,6 +162,15 @@ function pointInRect(x, y, rect, pad = 0) {
   return x >= rect.x - pad && x <= rect.x + rect.w + pad &&
          y >= rect.y - pad && y <= rect.y + rect.h + pad;
 }
+function pondDist(x, y) {
+  return Math.hypot((x - POND.x) / POND.rx, (y - POND.y) / POND.ry);
+}
+function inPond(x, y, pad = 0) {
+  return Math.hypot((x - POND.x) / (POND.rx + pad), (y - POND.y) / (POND.ry + pad)) < 1;
+}
+function nearPond(x, y) {
+  return Math.hypot((x - POND.x) / (POND.rx + POND_AURA), (y - POND.y) / (POND.ry + POND_AURA)) <= 1;
+}
 function obstacles(room) {
   // стены карты + поднятые магами каменные стенки
   return room.earthWalls.length
@@ -158,6 +203,7 @@ function castSpell(room, p, spell, aim, now) {
     const rect = { x: wx - EARTH_SIZE / 2, y: wy - EARTH_SIZE / 2, w: EARTH_SIZE, h: EARTH_SIZE };
     // нельзя поднять стенку внутри стены карты, на другом маге или за краем
     if (wx < EARTH_SIZE / 2 || wy < EARTH_SIZE / 2 || wx > MAP.w - EARTH_SIZE / 2 || wy > MAP.h - EARTH_SIZE / 2) return;
+    if (inPond(wx, wy, EARTH_SIZE / 2)) return;
     if (WALLS.some(w => rect.x < w.x + w.w && rect.x + rect.w > w.x && rect.y < w.y + w.h && rect.y + rect.h > w.y)) return;
     for (const other of room.players.values()) {
       if (other.alive && circleHitsRect(other.x, other.y, PLAYER_R, rect)) return;
@@ -266,7 +312,7 @@ wss.on('connection', (ws) => {
       ws.roomCode = room.code;
       send(ws, {
         type: 'joined', id: player.id, code: room.code, maxPlayers: MAX_PLAYERS,
-        map: { w: MAP.w, h: MAP.h, walls: WALLS, zones: ZONES },
+        map: { w: MAP.w, h: MAP.h, walls: WALLS, zones: ZONES, pond: POND, decor: DECOR },
         spells: SPELLS,
       });
       broadcastChat(room, { type: 'chat', system: true, text: `${player.name} теперь в игре 🧙`, t: Date.now() });
@@ -347,14 +393,14 @@ setInterval(() => {
       }
       // движение с коллизиями: отдельно по осям, чтобы скользить вдоль стен
       const nx = Math.max(PLAYER_R, Math.min(MAP.w - PLAYER_R, p.x + p.input.mx * PLAYER_SPEED * dt));
-      if (!obs.some(r => circleHitsRect(nx, p.y, PLAYER_R, r))) p.x = nx;
+      if (!obs.some(r => circleHitsRect(nx, p.y, PLAYER_R, r)) && !inPond(nx, p.y, PLAYER_R)) p.x = nx;
       const ny = Math.max(PLAYER_R, Math.min(MAP.h - PLAYER_R, p.y + p.input.my * PLAYER_SPEED * dt));
-      if (!obs.some(r => circleHitsRect(p.x, ny, PLAYER_R, r))) p.y = ny;
+      if (!obs.some(r => circleHitsRect(p.x, ny, PLAYER_R, r)) && !inPond(p.x, ny, PLAYER_R)) p.y = ny;
       p.aim = p.input.aim;
       p.moving = Math.hypot(p.input.mx, p.input.my) > 0.1;
 
       // мана регенится всегда, HP — только вне боя
-      p.mana = Math.min(MANA_MAX, p.mana + MANA_REGEN * dt);
+      p.mana = Math.min(MANA_MAX, p.mana + MANA_REGEN * (nearPond(p.x, p.y) ? POND_MANA_MULT : 1) * dt);
       if (now - p.lastDamageAt > HP_REGEN_DELAY_MS) {
         p.hp = Math.min(HP_MAX, p.hp + HP_REGEN * dt);
       }
@@ -425,7 +471,7 @@ setInterval(() => {
       players: [...room.players.values()].map(p => ({
         id: p.id, name: p.name, color: p.color, x: Math.round(p.x), y: Math.round(p.y),
         hp: Math.round(p.hp), mana: Math.round(p.mana), alive: p.alive, aim: p.aim,
-        moving: !!p.moving, kills: p.kills, deaths: p.deaths,
+        moving: !!p.moving, kills: p.kills, deaths: p.deaths, nearPond: nearPond(p.x, p.y),
         shield: Math.max(0, p.shieldUntil - now), water: Math.max(0, p.waterUntil - now),
         cd: {
           fire: Math.max(0, SPELLS.fire.cd - (now - p.lastCast.fire)),

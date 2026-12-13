@@ -220,19 +220,41 @@ async function waitFor(fn, timeout = 4000) {
       await sleep(120);
     }
 
-    // стена карты: маг А бежит на восток в перегородку зала и упирается в неё
-    for (let i = 0; i < 24; i++) { A.send({ type: 'input', mx: 1, my: 0, aim: 0, firing: false }); await sleep(90); }
+    // спавны разнесены по большой карте
+    check('спавны разнесены (двор и домик)', Math.hypot(pA().x-pB().x, pA().y-pB().y) > 500,
+      `А=(${pA().x},${pA().y}) Б=(${pB().x},${pB().y})`);
+    check('карта большая, с прудом и декором', A.joined.map.w === 2600 && A.joined.map.h === 2000 &&
+      !!A.joined.map.pond && A.joined.map.decor.length > 10,
+      `${A.joined.map.w}x${A.joined.map.h}`);
+
+    // стена храма: А идёт на север в южную стену храма и упирается
+    await moveTo(A, pA, 1100, 1080);
+    for (let i = 0; i < 24; i++) { A.send({ type: 'input', mx: 0, my: -1, aim: -Math.PI/2, firing: false }); await sleep(90); }
     A.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
     await sleep(200);
-    check('сквозь стену карты не пройти', pA().x > 440 && pA().x < 519, `x=${pA().x} (стена на 519)`);
+    check('сквозь стену храма не пройти', pA().y > 850 && pA().y < 950, `y=${pA().y} (стена 814..850)`);
 
-    // сходимся во дворе через дверные проёмы: А слева, Б справа, ~200 единиц друг от друга
+    // вход в храм через южный проём и выход Б из домика через восточный проём
+    await moveTo(A, pA, 1300, 1080);
+    await moveTo(A, pA, 1300, 700);
+    check('в храм можно войти через проём', pA().y < 800, `А=(${pA().x},${pA().y})`);
+    await moveTo(A, pA, 1300, 1080);
+    await moveTo(B, pB, 850, 980);
+    check('из домика можно выйти через проём', pB().x > 760, `Б=(${pB().x},${pB().y})`);
+
+    // дерево — препятствие: Б бежит на восток в дерево у дорожки
+    await moveTo(B, pB, 700, 1250);
+    for (let i = 0; i < 16; i++) { B.send({ type: 'input', mx: 1, my: 0, aim: 0, firing: false }); await sleep(90); }
+    B.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+    await sleep(200);
+    check('сквозь дерево не пройти', pB().x < 805, `x=${pB().x} (ствол на 800..840)`);
+
+    // сходимся во дворе: А слева, Б справа, ~200 единиц друг от друга
     await Promise.all([
-      (async () => { await moveTo(A, pA, 430, 600); await moveTo(A, pA, 700, 600); })(),
-      (async () => { await moveTo(B, pB, 1170, 600); await moveTo(B, pB, 900, 600); })(),
+      moveTo(A, pA, 1300, 1080),
+      (async () => { await moveTo(B, pB, 1100, 1250); await moveTo(B, pB, 1500, 1080); })(),
     ]);
-    check('маги сошлись во дворе через проходы',
-      Math.abs(pA().x - 700) < 40 && Math.abs(pB().x - 900) < 40,
+    check('маги сошлись во дворе', Math.abs(pA().x - 1300) < 45 && Math.abs(pB().x - 1500) < 45,
       `А=(${pA().x},${pA().y}) Б=(${pB().x},${pB().y})`);
 
     // 🔥 огонь: тратит ману и снимает 20 HP
@@ -300,6 +322,20 @@ async function waitFor(fn, timeout = 4000) {
       }
     }
     check('без маны огонь не стреляет', noManaOk, `мана при отказе=${manaAtFail}`);
+
+    // 💧 пруд: у берега мана регенится в 2 раза быстрее, в воду зайти нельзя
+    await moveTo(A, pA, 1760, 1550, 20000);
+    check('маг у пруда (аура включена)', pA().nearPond === true, `А=(${pA().x},${pA().y})`);
+    await waitFor(() => pA().mana <= 60, 6000);
+    const manaPond0 = pA().mana;
+    await sleep(2000);
+    const pondGain = pA().mana - manaPond0;
+    check('у пруда мана регенится быстрее (x2: ~28 за 2 сек вместо 14)',
+      pondGain >= 23, `мана ${manaPond0} → ${pA().mana} (+${pondGain})`);
+    for (let i = 0; i < 16; i++) { A.send({ type: 'input', mx: 1, my: 0, aim: 0, firing: false }); await sleep(90); }
+    A.send({ type: 'input', mx: 0, my: 0, aim: 0, firing: false });
+    await sleep(200);
+    check('в пруд зайти нельзя', pA().x < 1830, `x=${pA().x} (берег ~1810)`);
     A.ws.close(); B.ws.close();
   } finally {
     server.kill();
