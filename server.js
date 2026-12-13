@@ -1,1037 +1,832 @@
 'use strict';
+/*
+ * «Небесный Дракончик» — онлайн до 5 игроков.
+ * Авторитетный сервер: Node.js + WebSocket (ws), симуляция 30 раз/сек
+ * (2 физических подшага по 1/60 — как кадры в исходной одиночной игре).
+ * Клиент шлёт только ввод; позиции, HP, жизни, очки и рекорды считает сервер.
+ * Физика перенесена из sky-dragon-record-reset.html (updatePhysics, spawnChunkAt):
+ * пике с прижатыми крыльями, разгон, поворот от скорости до x1.9, комбо за
+ * скольжение у земли, сальто назад/вперёд, мясо HP, кольца, бомбы, деревья,
+ * HP drain, маркеры высоты. PIXELS_PER_METER=12, земля y=0, высота = -y/12.
+ */
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 3000;
-const TICK_HZ = 30;
+const PORT = Number(process.env.PORT) || 3000;
+const ALLOW_TEST_HOOKS = process.env.ALLOW_TEST_HOOKS === '1';
 const MAX_PLAYERS = 5;
-const PLAYER_R = 18;
-const PLAYER_SPEED = 245;      // мировых единиц/сек, сервер ограничивает скорость
-const RESPAWN_MS = 3000;
-const CHAT_MAX_LEN = 200;
-const CHAT_INTERVAL_MS = 500;
-const COLORS = ['#a78bfa', '#f472b6', '#38bdf8', '#4ade80', '#fbbf24'];
-const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const TICK_MS = 1000 / 30;
+const SUBSTEPS = 2;
+const RESPAWN_MS = 2000;
+const START_LIVES = 5;
 
-// --- Карта: большой фэнтезийный мир в рисовке Ultima Online ---
-// Карта лежит в map.json и редактируется страницей /editor. Сервер проверяет
-// файл при запуске: если map.json нет, он битый или в нём нет спавнов,
-// включается встроенная карта ниже и игра не падает.
-const DEFAULT_MAP_DATA = {
-  "version": 1,
-  "name": "Храм стихий",
-  "width": 2600,
-  "height": 2000,
-  "objects": [
-    {
-      "id": "o1",
-      "type": "zone",
-      "x": 0,
-      "y": 0,
-      "w": 2600,
-      "h": 2000,
-      "kind": "forestfloor",
-      "order": 0
-    },
-    {
-      "id": "o2",
-      "type": "zone",
-      "x": 220,
-      "y": 220,
-      "w": 2160,
-      "h": 1560,
-      "kind": "grass",
-      "order": 1
-    },
-    {
-      "id": "o3",
-      "type": "zone",
-      "x": 850,
-      "y": 850,
-      "w": 900,
-      "h": 600,
-      "kind": "stone",
-      "order": 2
-    },
-    {
-      "id": "o4",
-      "type": "zone",
-      "x": 1220,
-      "y": 850,
-      "w": 160,
-      "h": 900,
-      "kind": "dirt",
-      "order": 3
-    },
-    {
-      "id": "o5",
-      "type": "zone",
-      "x": 760,
-      "y": 930,
-      "w": 460,
-      "h": 110,
-      "kind": "dirt",
-      "order": 4
-    },
-    {
-      "id": "o6",
-      "type": "zone",
-      "x": 1300,
-      "y": 1450,
-      "w": 560,
-      "h": 110,
-      "kind": "dirt",
-      "order": 5
-    },
-    {
-      "id": "o7",
-      "type": "temple",
-      "x": 950,
-      "y": 250,
-      "w": 700,
-      "h": 600,
-      "southEntranceX": 1300,
-      "eastEntranceY": 570,
-      "order": 3.5
-    },
-    {
-      "id": "o8",
-      "type": "cottage",
-      "x": 300,
-      "y": 780,
-      "w": 460,
-      "h": 400,
-      "eastEntranceY": 980,
-      "order": 4.5
-    },
-    {
-      "id": "o9",
-      "type": "column",
-      "x": 1148,
-      "y": 458
-    },
-    {
-      "id": "o10",
-      "type": "column",
-      "x": 1448,
-      "y": 458
-    },
-    {
-      "id": "o11",
-      "type": "column",
-      "x": 1148,
-      "y": 678
-    },
-    {
-      "id": "o12",
-      "type": "column",
-      "x": 1448,
-      "y": 678
-    },
-    {
-      "id": "o13",
-      "type": "tree",
-      "x": 180,
-      "y": 180
-    },
-    {
-      "id": "o14",
-      "type": "tree",
-      "x": 420,
-      "y": 140
-    },
-    {
-      "id": "o15",
-      "type": "tree",
-      "x": 700,
-      "y": 220
-    },
-    {
-      "id": "o16",
-      "type": "redtree",
-      "x": 180,
-      "y": 520
-    },
-    {
-      "id": "o17",
-      "type": "tree",
-      "x": 520,
-      "y": 430
-    },
-    {
-      "id": "o18",
-      "type": "tree",
-      "x": 820,
-      "y": 300
-    },
-    {
-      "id": "o19",
-      "type": "tree",
-      "x": 1850,
-      "y": 220
-    },
-    {
-      "id": "o20",
-      "type": "tree",
-      "x": 2150,
-      "y": 160
-    },
-    {
-      "id": "o21",
-      "type": "tree",
-      "x": 2420,
-      "y": 300
-    },
-    {
-      "id": "o22",
-      "type": "tree",
-      "x": 1980,
-      "y": 520
-    },
-    {
-      "id": "o23",
-      "type": "redtree",
-      "x": 2320,
-      "y": 620
-    },
-    {
-      "id": "o24",
-      "type": "tree",
-      "x": 2480,
-      "y": 900
-    },
-    {
-      "id": "o25",
-      "type": "tree",
-      "x": 180,
-      "y": 1450
-    },
-    {
-      "id": "o26",
-      "type": "tree",
-      "x": 420,
-      "y": 1650
-    },
-    {
-      "id": "o27",
-      "type": "tree",
-      "x": 700,
-      "y": 1500
-    },
-    {
-      "id": "o28",
-      "type": "tree",
-      "x": 250,
-      "y": 1850
-    },
-    {
-      "id": "o29",
-      "type": "tree",
-      "x": 620,
-      "y": 1850
-    },
-    {
-      "id": "o30",
-      "type": "redtree",
-      "x": 950,
-      "y": 1750
-    },
-    {
-      "id": "o31",
-      "type": "tree",
-      "x": 1850,
-      "y": 1050
-    },
-    {
-      "id": "o32",
-      "type": "tree",
-      "x": 2250,
-      "y": 980
-    },
-    {
-      "id": "o33",
-      "type": "tree",
-      "x": 2480,
-      "y": 1250
-    },
-    {
-      "id": "o34",
-      "type": "tree",
-      "x": 1200,
-      "y": 1850
-    },
-    {
-      "id": "o35",
-      "type": "tree",
-      "x": 1550,
-      "y": 1750
-    },
-    {
-      "id": "o36",
-      "type": "tree",
-      "x": 820,
-      "y": 1250
-    },
-    {
-      "id": "o37",
-      "type": "redtree",
-      "x": 2050,
-      "y": 760
-    },
-    {
-      "id": "o38",
-      "type": "tree",
-      "x": 760,
-      "y": 620
-    },
-    {
-      "id": "o39",
-      "type": "tree",
-      "x": 1760,
-      "y": 420
-    },
-    {
-      "id": "o40",
-      "type": "tree",
-      "x": 1050,
-      "y": 120
-    },
-    {
-      "id": "o41",
-      "type": "tree",
-      "x": 1450,
-      "y": 130
-    },
-    {
-      "id": "o42",
-      "type": "tree",
-      "x": 350,
-      "y": 1250
-    },
-    {
-      "id": "o43",
-      "type": "arch",
-      "x": 1300,
-      "y": 832
-    },
-    {
-      "id": "o44",
-      "type": "statue",
-      "x": 1020,
-      "y": 1020
-    },
-    {
-      "id": "o45",
-      "type": "statue",
-      "x": 1580,
-      "y": 1020
-    },
-    {
-      "id": "o46",
-      "type": "brazier",
-      "x": 1080,
-      "y": 360
-    },
-    {
-      "id": "o47",
-      "type": "brazier",
-      "x": 1520,
-      "y": 360
-    },
-    {
-      "id": "o48",
-      "type": "brazier",
-      "x": 1080,
-      "y": 740
-    },
-    {
-      "id": "o49",
-      "type": "brazier",
-      "x": 1520,
-      "y": 740
-    },
-    {
-      "id": "o50",
-      "type": "brazier",
-      "x": 1130,
-      "y": 915
-    },
-    {
-      "id": "o51",
-      "type": "brazier",
-      "x": 1470,
-      "y": 915
-    },
-    {
-      "id": "o52",
-      "type": "lantern",
-      "x": 900,
-      "y": 900
-    },
-    {
-      "id": "o53",
-      "type": "lantern",
-      "x": 1700,
-      "y": 900
-    },
-    {
-      "id": "o54",
-      "type": "lantern",
-      "x": 900,
-      "y": 1400
-    },
-    {
-      "id": "o55",
-      "type": "lantern",
-      "x": 1700,
-      "y": 1400
-    },
-    {
-      "id": "o56",
-      "type": "lantern",
-      "x": 820,
-      "y": 895
-    },
-    {
-      "id": "o57",
-      "type": "lantern",
-      "x": 1780,
-      "y": 1405
-    },
-    {
-      "id": "o58",
-      "type": "barrels",
-      "x": 430,
-      "y": 900
-    },
-    {
-      "id": "o59",
-      "type": "barrels",
-      "x": 1620,
-      "y": 1300
-    },
-    {
-      "id": "o60",
-      "type": "barrels",
-      "x": 650,
-      "y": 1080
-    },
-    {
-      "id": "o61",
-      "type": "pond",
-      "x": 2150,
-      "y": 1550,
-      "rx": 340,
-      "ry": 250
-    },
-    {
-      "id": "o62",
-      "type": "spawn",
-      "x": 1300,
-      "y": 1080
-    },
-    {
-      "id": "o63",
-      "type": "spawn",
-      "x": 530,
-      "y": 980
-    },
-    {
-      "id": "o64",
-      "type": "spawn",
-      "x": 350,
-      "y": 350
-    },
-    {
-      "id": "o65",
-      "type": "spawn",
-      "x": 1760,
-      "y": 1550
-    },
-    {
-      "id": "o66",
-      "type": "spawn",
-      "x": 1300,
-      "y": 560
-    }
-  ]
-};
-const MAP_POINT_TYPES = new Set(['tree','redtree','column','arch','statue','brazier','lantern','barrels','spawn']);
-const MAP_RECT_TYPES = new Set(['zone','wall','temple','cottage']);
-const MAP_ZONE_KINDS = new Set(['forestfloor','grass','stone','dirt','templefloor','wood']);
-const MAP_WALL_KINDS = new Set(['templewall','cottagewall','stonewall','vinewall']);
-const MAP_SIDES = new Set(['north','west','east','south']);
-const clampNum = (v, lo, hi, fallback) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
-};
-function sanitizeMapData(raw) {
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.objects)) return null;
-  const width = clampNum(raw.width, 800, 6000, NaN);
-  const height = clampNum(raw.height, 600, 5000, NaN);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || raw.objects.length > 600) return null;
-  const objects = [];
-  let ponds = 0, zones = 0, spawns = 0;
-  for (const [index, o] of raw.objects.entries()) {
-    if (!o || typeof o !== 'object' || typeof o.type !== 'string') continue;
-    const base = { id: String(o.id || ('o' + (index + 1))).slice(0, 40), type: o.type };
-    if (MAP_POINT_TYPES.has(o.type)) {
-      if (o.type === 'spawn' && ++spawns > 20) continue;
-      objects.push({ ...base,
-        x: Math.round(clampNum(o.x, 24, width - 24, width / 2)),
-        y: Math.round(clampNum(o.y, 24, height - 24, height / 2)) });
-    } else if (MAP_RECT_TYPES.has(o.type)) {
-      const minW = (o.type === 'temple' || o.type === 'cottage') ? 240 : 24;
-      const minH = (o.type === 'temple' || o.type === 'cottage') ? 200 : 24;
-      const w = Math.round(clampNum(o.w, minW, Math.min(width, 2200), minW));
-      const h = Math.round(clampNum(o.h, minH, Math.min(height, 1800), minH));
-      const obj = { ...base, w, h,
-        x: Math.round(clampNum(o.x, 0, Math.max(0, width - w), 0)),
-        y: Math.round(clampNum(o.y, 0, Math.max(0, height - h), 0)) };
-      if (o.type === 'zone') {
-        if (++zones > 120 || !MAP_ZONE_KINDS.has(o.kind)) continue;
-        obj.kind = o.kind;
-        obj.order = clampNum(o.order, -100, 1000, index);
-      }
-      if (o.type === 'wall') {
-        obj.kind = MAP_WALL_KINDS.has(o.kind) ? o.kind : 'stonewall';
-        obj.side = MAP_SIDES.has(o.side) ? o.side : (obj.h >= obj.w ? 'west' : 'north');
-      }
-      if (o.type === 'temple' || o.type === 'cottage') {
-        obj.order = clampNum(o.order, -100, 1000, index);
-        if (Number.isFinite(Number(o.southEntranceX))) obj.southEntranceX = Math.round(clampNum(o.southEntranceX, obj.x + 90, obj.x + obj.w - 90, obj.x + obj.w / 2));
-        if (Number.isFinite(Number(o.eastEntranceY))) obj.eastEntranceY = Math.round(clampNum(o.eastEntranceY, obj.y + 80, obj.y + obj.h - 80, obj.y + obj.h / 2));
-      }
-      objects.push(obj);
-    } else if (o.type === 'pond') {
-      if (++ponds > 1) continue;
-      objects.push({ ...base,
-        x: Math.round(clampNum(o.x, 80, width - 80, width / 2)),
-        y: Math.round(clampNum(o.y, 80, height - 80, height / 2)),
-        rx: Math.round(clampNum(o.rx, 80, 800, 300)),
-        ry: Math.round(clampNum(o.ry, 60, 600, 220)) });
-    }
-    // неизвестные типы просто пропускаем
-  }
-  if (!objects.some(o => o.type === 'spawn')) return null;
-  return { version: 1, name: String(raw.name || 'Карта').slice(0, 60), width, height, objects };
-}
-function buildingWalls(o) {
-  const kind = o.type === 'temple' ? 'templewall' : 'cottagewall';
-  const t = 36, walls = [
-    { x:o.x, y:o.y, w:o.w, h:t, kind, side:'north' },
-    { x:o.x, y:o.y, w:t, h:o.h, kind, side:'west' },
-  ];
-  // восточная стена с проёмом
-  const ey = o.eastEntranceY || (o.y + o.h / 2), gap = 100;
-  const e1 = Math.max(0, (ey - gap / 2) - o.y), e2y = ey + gap / 2;
-  if (e1 > 0) walls.push({ x:o.x + o.w - t, y:o.y, w:t, h:e1, kind, side:'east' });
-  if (o.y + o.h - e2y > 0) walls.push({ x:o.x + o.w - t, y:e2y, w:t, h:o.y + o.h - e2y, kind, side:'east' });
-  if (o.type === 'temple') {
-    // южная стена храма с широким входом под аркой
-    const sx = o.southEntranceX || (o.x + o.w / 2), sgap = 120;
-    const s1 = Math.max(0, (sx - sgap / 2) - o.x), s2x = sx + sgap / 2;
-    if (s1 > 0) walls.push({ x:o.x, y:o.y + o.h - t, w:s1, h:t, kind, side:'south' });
-    if (o.x + o.w - s2x > 0) walls.push({ x:s2x, y:o.y + o.h - t, w:o.x + o.w - s2x, h:t, kind, side:'south' });
-  } else {
-    walls.push({ x:o.x, y:o.y + o.h - t, w:o.w, h:t, kind, side:'south' });
-  }
-  return walls;
-}
-function deriveMap(data) {
-  const walls = [], decor = [], zones = [], spawns = [];
-  let pond = null;
-  for (const o of data.objects) {
-    if (o.type === 'zone') zones.push({ x:o.x, y:o.y, w:o.w, h:o.h, kind:o.kind, order:o.order });
-    else if (o.type === 'temple' || o.type === 'cottage') {
-      walls.push(...buildingWalls(o));
-      zones.push({ x:o.x, y:o.y, w:o.w, h:o.h,
-        kind:o.type === 'temple' ? 'templefloor' : 'wood', order:o.order });
-    }
-    else if (o.type === 'wall') walls.push({ x:o.x, y:o.y, w:o.w, h:o.h, kind:o.kind, side:o.side });
-    else if (o.type === 'tree' || o.type === 'redtree')
-      walls.push({ x:o.x - 20, y:o.y - 20, w:40, h:40, kind:o.type });
-    else if (o.type === 'column') walls.push({ x:o.x - 28, y:o.y - 28, w:56, h:56, kind:'column' });
-    else if (o.type === 'pond') pond = { x:o.x, y:o.y, rx:o.rx, ry:o.ry };
-    else if (o.type === 'spawn') spawns.push({ x:o.x, y:o.y });
-    else decor.push({ kind:o.type, x:o.x, y:o.y });
-  }
-  zones.sort((a, b) => a.order - b.order);
-  return { map:{ w:data.width, h:data.height }, walls, decor, zones, spawns, pond };
-}
-function loadMapData() {
-  const file = process.env.MAP_FILE || path.join(__dirname, 'map.json');
-  try {
-    const data = sanitizeMapData(JSON.parse(fs.readFileSync(file, 'utf8')));
-    if (data) { console.log('Карта загружена из map.json:', data.name); return data; }
-    console.warn('map.json не прошёл проверку — включена встроенная карта');
-  } catch (e) {
-    console.warn('map.json не найден или битый — включена встроенная карта');
-  }
-  return sanitizeMapData(JSON.parse(JSON.stringify(DEFAULT_MAP_DATA)));
-}
-const MAP_DATA = loadMapData();
-const derivedMap = deriveMap(MAP_DATA);
-const MAP = derivedMap.map;
-const WALLS = derivedMap.walls;
-const DECOR = derivedMap.decor;
-const ZONES = derivedMap.zones;
-const SPAWNS = derivedMap.spawns;
-const POND = derivedMap.pond;
-const POND_MANA_MULT = 2;       // у пруда мана регенится в 2 раза быстрее
-const POND_AURA = 190;          // насколько от берега действует аура пруда
+// --- Константы исходной игры ---
+const PIXELS_PER_METER = 12;
+const GROUND_Y = 0;
+const SKIM_ZONE_HEIGHT = 135;
+const MAX_HP = 100;
+const ALTITUDE_MARKERS = [500, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000];
+// Реальные id скинов из исходника (чёрно-золотой там 'obsidian');
+// 'blackgold' принимаем как алиас и нормализуем в 'obsidian'.
+const SKINS = ['fire', 'ice', 'emerald', 'cosmic', 'pink', 'obsidian'];
+const SKIN_ALIASES = { blackgold: 'obsidian' };
 
-// --- Магия: 4 стихии. Цена маны и кулдаун (КД) в мс ---
-const SPELLS = {
-  fire:  { mana: 15, cd: 800 },   // 🔥 огненный шар, урон 20
-  earth: { mana: 25, cd: 4000 },  // 🪨 каменная стенка, 60 HP
-  air:   { mana: 20, cd: 5000 },  // 💨 отражение атаки на 1 сек
-  water: { mana: 15, cd: 4000 },  // 💧 всплеск: тушит шары рядом + защита 1.2 сек
-};
-const FIRE_DMG = 20;
-const FIRE_SPEED = 540;
-const FIRE_LIFE_MS = 1600;
-const MANA_MAX = 100;
-const MANA_REGEN = 7;            // маны в секунду
-const HP_MAX = 100;
-const HP_REGEN = 3;              // HP/сек, но только вне боя
-const HP_REGEN_DELAY_MS = 6000;  // после последнего урона
-const EARTH_HP = 60;
-const EARTH_SIZE = 56;           // стенка — каменный блок 56x56
-const EARTH_DIST = 78;           // на каком расстоянии перед магом поднимается
-const EARTH_MAX_PER_PLAYER = 3;  // старая стенка исчезает
-const AIR_SHIELD_MS = 1000;
-const WATER_RADIUS = 150;        // радиус всплеска
-const WATER_SHIELD_MS = 1200;
-const JUMP_MS = 620;             // время прыжка в воздухе
-const JUMP_HEIGHT = 64;          // высота дуги в экранных единицах (клиент рисует подъём)
-const JUMP_LAND_COOLDOWN_MS = 120; // маленькая пауза после приземления
+const rooms = new Map(); // code -> room
+const clients = new Set(); // все ws
+let nextPlayerId = 1;
 
-const rooms = new Map(); // code -> { code, players, balls, earthWalls, events, isPublic }
-let nextId = 1;
+const r1 = (v) => Math.round(v * 10) / 10;
+const r2 = (v) => Math.round(v * 100) / 100;
 
+function normalizeAngle(rad) {
+  let a = (rad + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
+}
+function isUpsideDownOnBack(rad) {
+  return Math.abs(normalizeAngle(rad)) > Math.PI * 0.62;
+}
+function sanitizeName(raw) {
+  const name = String(raw == null ? '' : raw).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 16);
+  return name || 'Дракончик';
+}
+function sanitizeSkin(raw) {
+  const skin = SKIN_ALIASES[raw] || raw;
+  return SKINS.includes(skin) ? skin : 'fire';
+}
 function makeCode() {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   let code;
   do {
-    code = Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+    code = '';
+    for (let i = 0; i < 5; i++) code += alphabet[Math.floor(Math.random() * alphabet.length)];
   } while (rooms.has(code));
   return code;
 }
-function cleanName(name) {
-  const s = String(name || '').trim().slice(0, 16);
-  return s || 'Котик';
-}
 function send(ws, obj) {
-  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
-}
-function broadcastChat(room, obj) {
-  const raw = JSON.stringify(obj);
-  for (const p of room.players.values()) {
-    if (p.ws.readyState === p.ws.OPEN) p.ws.send(raw);
+  if (ws.readyState === 1) {
+    try { ws.send(JSON.stringify(obj)); } catch (e) { /* клиент отвалился */ }
   }
 }
 
-// --- Лобби: список открытых комнат для тех, кто ещё не в игре ---
-function lobbyRooms() {
-  return [...rooms.values()]
-    .filter(room => room.players.size > 0 && room.isPublic)
-    .map(room => {
-      const creator = room.players.values().next().value;
-      return {
-        code: room.code,
-        creator: creator.name,
-        creatorColor: creator.color,
-        players: room.players.size,
-        maxPlayers: MAX_PLAYERS,
-        full: room.players.size >= MAX_PLAYERS,
-      };
-    });
+// --- Лобби: только публичные (свободные) комнаты, личные не видны ---
+function lobbyMessage() {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (!room.public || room.players.size === 0) continue;
+    const first = room.players.values().next().value;
+    list.push({ code: room.code, creator: first.name, count: room.players.size, max: MAX_PLAYERS });
+  }
+  return { type: 'lobby', rooms: list };
 }
-function sendLobby(ws) { send(ws, { type: 'lobby', rooms: lobbyRooms() }); }
 function broadcastLobby() {
-  const raw = JSON.stringify({ type: 'lobby', rooms: lobbyRooms() });
-  for (const client of wss.clients) {
-    if (!client.playerId && client.readyState === client.OPEN) client.send(raw);
+  const msg = lobbyMessage();
+  for (const ws of clients) {
+    if (!ws.room) send(ws, msg); // игрокам в комнате лобби не шлём, чтобы не сбивать экран игры
   }
 }
 
-// --- Геометрия: круг игрока против прямоугольников стен ---
-function circleHitsRect(x, y, r, rect) {
-  const cx = Math.max(rect.x, Math.min(x, rect.x + rect.w));
-  const cy = Math.max(rect.y, Math.min(y, rect.y + rect.h));
-  return Math.hypot(x - cx, y - cy) < r;
-}
-function pointInRect(x, y, rect, pad = 0) {
-  return x >= rect.x - pad && x <= rect.x + rect.w + pad &&
-         y >= rect.y - pad && y <= rect.y + rect.h + pad;
-}
-function inPond(x, y, pad = 0) {
-  return !!POND && Math.hypot((x - POND.x) / (POND.rx + pad), (y - POND.y) / (POND.ry + pad)) < 1;
-}
-function nearPond(x, y) {
-  return !!POND && Math.hypot((x - POND.x) / (POND.rx + POND_AURA), (y - POND.y) / (POND.ry + POND_AURA)) <= 1;
-}
-function obstacles(room) {
-  // стены карты + поднятые магами каменные стенки
-  return room.earthWalls.length
-    ? WALLS.concat(room.earthWalls.map(w => ({ x: w.x - EARTH_SIZE / 2, y: w.y - EARTH_SIZE / 2, w: EARTH_SIZE, h: EARTH_SIZE, earth: w })))
-    : WALLS;
-}
-
-// --- Заклинания: всё считает сервер, клиент шлёт только действие и прицел ---
-function castSpell(room, p, spell, aim, now) {
-  const cfg = SPELLS[spell];
-  if (!cfg || !p.alive) return;
-  if (!Number.isFinite(aim)) aim = p.aim;
-  if (now - p.lastCast[spell] < cfg.cd) return;  // КД ещё не прошёл
-  if (p.mana < cfg.mana) return;                  // не хватает маны
-
-  if (spell === 'fire') {
-    p.mana -= cfg.mana; p.lastCast.fire = now; p.aim = aim;
-    room.balls.push({
-      owner: p.id,
-      x: p.x + Math.cos(aim) * (PLAYER_R + 10),
-      y: p.y + Math.sin(aim) * (PLAYER_R + 10),
-      vx: Math.cos(aim) * FIRE_SPEED,
-      vy: Math.sin(aim) * FIRE_SPEED,
-      born: now,
+// --- Мир комнаты (spawnChunkAt из исходника, объекты общие на всех) ---
+function spawnChunkAt(room, baseX) {
+  // Дуга кусочков мяса на косточке
+  const arcHeightMeters = 14 + Math.random() * 210;
+  const arcBaseY = -arcHeightMeters * PIXELS_PER_METER;
+  const count = 2 + Math.floor(Math.random() * 3);
+  const arcRadius = 70 + Math.random() * 95;
+  for (let i = 0; i < count; i++) {
+    const t = (i / Math.max(count - 1, 1)) * Math.PI;
+    room.meats.push({
+      id: room.nextObjId++, x: baseX + i * 95,
+      y: Math.min(-55, arcBaseY - Math.sin(t) * arcRadius),
+      radius: 20, prime: false
     });
-    room.events.push({ kind: 'castFire', x: Math.round(p.x), y: Math.round(p.y), aim });
-  } else if (spell === 'earth') {
-    const wx = p.x + Math.cos(aim) * EARTH_DIST;
-    const wy = p.y + Math.sin(aim) * EARTH_DIST;
-    const rect = { x: wx - EARTH_SIZE / 2, y: wy - EARTH_SIZE / 2, w: EARTH_SIZE, h: EARTH_SIZE };
-    // нельзя поднять стенку внутри стены карты, на другом маге или за краем
-    if (wx < EARTH_SIZE / 2 || wy < EARTH_SIZE / 2 || wx > MAP.w - EARTH_SIZE / 2 || wy > MAP.h - EARTH_SIZE / 2) return;
-    if (inPond(wx, wy, EARTH_SIZE / 2)) return;
-    if (WALLS.some(w => rect.x < w.x + w.w && rect.x + rect.w > w.x && rect.y < w.y + w.h && rect.y + rect.h > w.y)) return;
-    for (const other of room.players.values()) {
-      if (other.alive && circleHitsRect(other.x, other.y, PLAYER_R, rect)) return;
-    }
-    p.mana -= cfg.mana; p.lastCast.earth = now; p.aim = aim;
-    const mine = room.earthWalls.filter(w => w.owner === p.id);
-    if (mine.length >= EARTH_MAX_PER_PLAYER) {
-      const oldest = mine[0];
-      room.earthWalls = room.earthWalls.filter(w => w !== oldest);
-      room.events.push({ kind: 'earthCrumble', x: Math.round(oldest.x), y: Math.round(oldest.y) });
-    }
-    room.earthWalls.push({ id: nextId++, owner: p.id, x: wx, y: wy, hp: EARTH_HP, maxHp: EARTH_HP });
-    room.events.push({ kind: 'castEarth', x: Math.round(wx), y: Math.round(wy) });
-  } else if (spell === 'air') {
-    p.mana -= cfg.mana; p.lastCast.air = now;
-    p.shieldUntil = now + AIR_SHIELD_MS;
-    room.events.push({ kind: 'castAir', x: Math.round(p.x), y: Math.round(p.y) });
-  } else if (spell === 'water') {
-    p.mana -= cfg.mana; p.lastCast.water = now;
-    p.waterUntil = now + WATER_SHIELD_MS;
-    // всплеск тушит чужие огненные шары рядом
-    room.balls = room.balls.filter(b => {
-      if (b.owner !== p.id && Math.hypot(b.x - p.x, b.y - p.y) <= WATER_RADIUS) {
-        room.events.push({ kind: 'extinguish', x: Math.round(b.x), y: Math.round(b.y) });
-        return false;
-      }
-      return true;
+  }
+  // Высотный отборный кусок мяса
+  if (Math.random() < 0.65) {
+    const highMeters = 280 + Math.random() * 1600;
+    room.meats.push({
+      id: room.nextObjId++, x: baseX + 120 + Math.random() * 200,
+      y: -highMeters * PIXELS_PER_METER, radius: 22, prime: true
     });
-    room.events.push({ kind: 'castWater', x: Math.round(p.x), y: Math.round(p.y) });
+  }
+  // Воздушное кольцо ускорения
+  if (Math.random() < 0.42) {
+    const ringMeters = 35 + Math.random() * 360;
+    room.rings.push({
+      id: room.nextObjId++, x: baseX + 180 + Math.random() * 140,
+      y: -ringMeters * PIXELS_PER_METER, radius: 44,
+      angle: -0.35 - Math.random() * 0.25
+    });
+  }
+  // Бомбы в воздухе
+  const bombCount = Math.random() < 0.65 ? 1 : 2;
+  for (let b = 0; b < bombCount; b++) {
+    const bombMeters = 32 + Math.random() * 440;
+    const bx = baseX + 130 + Math.random() * 250;
+    const by = -bombMeters * PIXELS_PER_METER;
+    const tooClose = room.meats.some((m) => Math.hypot(m.x - bx, m.y - by) < 85);
+    if (!tooClose) {
+      room.bombs.push({ id: room.nextObjId++, x: bx, y: by, radius: 22 });
+    }
+  }
+  // Пышные деревья на земле
+  if (baseX - room.lastTreeX > 1350 && Math.random() < 0.5) {
+    const treeX = baseX + 100 + Math.random() * 180;
+    room.lastTreeX = treeX;
+    const trunkHeight = 34 + Math.random() * 22;
+    const canopyRadiusX = 36 + Math.random() * 18;
+    const canopyRadiusY = 30 + Math.random() * 14;
+    room.trees.push({
+      id: room.nextObjId++, x: treeX,
+      trunkWidth: 14 + Math.random() * 6,
+      trunkHeight, canopyRadiusX, canopyRadiusY,
+      totalHeight: trunkHeight + canopyRadiusY * 1.45,
+      hitBy: new Set(), clearedBy: new Set()
+    });
   }
 }
 
-// --- Прыжок: сервер считает дугу, клиент шлёт только действие ---
-function jumpHeight(p, now) {
-  if (!p.alive || !p.jumpStartAt || now >= p.jumpUntil) return 0;
-  const t = Math.max(0, Math.min(1, (now - p.jumpStartAt) / JUMP_MS));
-  return Math.round(Math.sin(t * Math.PI) * JUMP_HEIGHT);
+function resetWorld(room) {
+  room.meats = [];
+  room.rings = [];
+  room.bombs = [];
+  room.trees = [];
+  room.lastSpawnX = 400;
+  room.lastTreeX = 1200;
+  for (let x = 520; x < 3800; x += 400) spawnChunkAt(room, x);
+  room.lastSpawnX = 3800;
 }
-function tryJump(room, p, now) {
+
+function createRoom(isPublic) {
+  const room = {
+    code: makeCode(), public: isPublic, players: new Map(),
+    meats: [], rings: [], bombs: [], trees: [],
+    lastSpawnX: 400, lastTreeX: 1200, nextObjId: 1,
+    tick: 0, events: [], gameOver: false
+  };
+  resetWorld(room);
+  rooms.set(room.code, room);
+  return room;
+}
+
+function leaderX(room, except) {
+  let best = null;
+  for (const p of room.players.values()) {
+    if (p === except || !p.alive) continue;
+    if (best === null || p.x > best) best = p.x;
+  }
+  return best;
+}
+
+// Стартовая позиция как в startGame исходника: y=-280, vx=430, vy=-50, angle=-0.1
+function placeAtStart(room, p, x) {
+  p.x = x;
+  p.y = -280;
+  p.vx = 430;
+  p.vy = -50;
+  p.angle = -0.1;
+  p.airSpinAccum = 0;
+  p.pendingBackflips = 0;
+  p.pendingFrontflips = 0;
+  p.wasAirborne = false;
+  p.tuckAmount = 0;
+  p.tuckDuration = 0;
+  p.wasDescendingInSkim = false;
+  p.skimCooldown = 0;
+  p.groundHitCooldown = 0;
+  p.flashTimer = 0;
+}
+
+function makePlayer(ws, name, skin) {
+  return {
+    id: nextPlayerId++, ws, name, skin,
+    x: 0, y: -280, vx: 430, vy: -50, angle: -0.1,
+    tuckAmount: 0, tuckDuration: 0,
+    airSpinAccum: 0, pendingBackflips: 0, pendingFrontflips: 0,
+    wasAirborne: false, wasDescendingInSkim: false,
+    skimCooldown: 0, groundHitCooldown: 0, flashTimer: 0,
+    hp: MAX_HP, lives: START_LIVES, alive: true, spectator: false,
+    respawnAt: 0, score: 0, combo: 1, maxAlt: 0,
+    recordAlt: 0, recordScore: 0, // рекорды комнаты: живут, пока комната открыта
+    passedMarkers: new Set(),
+    input: { left: false, right: false, tuck: false },
+    lastChatAt: 0
+  };
+}
+
+function addScore(p, pts) {
+  p.score += pts;
+  if (p.score > p.recordScore) p.recordScore = p.score;
+}
+
+function pushEvent(room, kind, p, x, y, text) {
+  room.events.push({ kind, playerId: p.id, x: r1(x), y: r1(y), text });
+}
+
+function systemChat(room, text) {
+  const msg = { type: 'chat', name: 'Система', text, time: Date.now(), system: true };
+  for (const p of room.players.values()) send(p.ws, msg);
+}
+
+function killPlayer(room, p, text) {
   if (!p.alive) return;
-  if (now < p.jumpUntil) return;                    // уже в воздухе — летать нельзя
-  if (now - p.jumpUntil < JUMP_LAND_COOLDOWN_MS && p.jumpUntil) return; // только приземлился
-  p.jumpStartAt = now;
-  p.jumpUntil = now + JUMP_MS;
-  room.events.push({ kind: 'jump', x: Math.round(p.x), y: Math.round(p.y) });
-}
-
-function damagePlayer(room, p, dmg, attackerId, now) {
-  p.hp -= dmg;
-  p.lastDamageAt = now;
-  room.events.push({ kind: 'hit', x: Math.round(p.x), y: Math.round(p.y) });
-  if (p.hp <= 0) {
-    p.hp = 0; p.alive = false; p.deaths++; p.respawnAt = now + RESPAWN_MS;
-    p.shieldUntil = 0; p.waterUntil = 0; p.jumpStartAt = 0; p.jumpUntil = 0;
-    const killer = room.players.get(attackerId);
-    if (killer && killer.id !== p.id) killer.kills++;
-    room.events.push({ kind: 'death', x: Math.round(p.x), y: Math.round(p.y) });
-  }
-}
-
-// --- HTTP: раздаём клиент, чтобы один сервис обслуживал и страницу, и WebSocket ---
-const indexHtml = fs.readFileSync(path.join(__dirname, 'index.html'));
-let editorHtml = null;
-try { editorHtml = fs.readFileSync(path.join(__dirname, 'editor.html')); } catch {}
-const httpServer = http.createServer((req, res) => {
-  const url = (req.url || '/').split('?')[0];
-  if (url === '/' || url === '/index.html') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(indexHtml);
-  } else if ((url === '/editor' || url === '/editor.html') && editorHtml) {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(editorHtml);
-  } else if (url === '/map.json') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(JSON.stringify(MAP_DATA, null, 2));
-  } else if (url === '/health') {
-    res.writeHead(200, { 'Content-Type': 'text/plain' });
-    res.end('ok');
+  p.alive = false;
+  p.hp = 0;
+  p.combo = 1;
+  p.lives = Math.max(0, p.lives - 1);
+  pushEvent(room, 'death', p, p.x, p.y, text);
+  if (p.lives > 0) {
+    p.respawnAt = Date.now() + RESPAWN_MS;
   } else {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Не найдено');
+    p.spectator = true;
+    p.respawnAt = 0;
   }
+  const allSpectators = room.players.size > 0 &&
+    [...room.players.values()].every((pl) => pl.spectator);
+  if (allSpectators && !room.gameOver) {
+    room.gameOver = true;
+    systemChat(room, '🏁 Игра окончена! Все драконы стали зрителями. Нажмите «Новая игра».');
+  }
+}
+
+function damage(room, p, amount) {
+  p.hp = Math.max(0, p.hp - amount);
+  p.flashTimer = 0.4;
+  if (p.hp <= 0) killPlayer(room, p, '💀 HP закончилось!');
+}
+
+function respawnPlayer(room, p) {
+  const lx = leaderX(room, p);
+  placeAtStart(room, p, lx === null ? p.x : lx);
+  p.hp = MAX_HP;
+  p.alive = true;
+  p.spectator = false;
+  p.respawnAt = 0;
+  p.combo = 1;
+  p.maxAlt = 0; // максимум высоты текущей жизни — с нуля
+  pushEvent(room, 'respawn', p, p.x, p.y, '🐉 Снова в небе!');
+}
+
+// Бонус чистого выхода из сальто (awardPendingTricks из исходника)
+function awardPendingTricks(room, p) {
+  const totalFlips = p.pendingBackflips + p.pendingFrontflips;
+  p.airSpinAccum = 0;
+  p.pendingBackflips = 0;
+  p.pendingFrontflips = 0;
+  if (totalFlips <= 0) return;
+  const landingBonus = Math.round((totalFlips > 1 ? totalFlips * 90 : 100) * p.combo);
+  addScore(p, landingBonus);
+  p.combo = Math.min(p.combo + 1, 15);
+  const spd = Math.hypot(p.vx, p.vy);
+  const boostedSpd = Math.min(spd + 95 * totalFlips, 1480);
+  const safeAngle = normalizeAngle(p.angle);
+  const recoveryAngle = Math.abs(safeAngle) < 0.75 ? safeAngle : -0.15;
+  p.vx = Math.cos(recoveryAngle) * boostedSpd;
+  p.vy = Math.sin(recoveryAngle) * boostedSpd;
+  pushEvent(room, 'flip', p, p.x, p.y - 44, `✨ ЧИСТЫЙ ВЫХОД! +${landingBonus}`);
+}
+
+// Физика одного дракона — построчный перенос updatePhysics из исходника
+function updatePlayer(room, p, dt) {
+  const keys = p.input;
+  const hpDrainRate = keys.tuck ? 2.45 : 1.75;
+  p.hp = Math.max(0, p.hp - hpDrainRate * dt);
+  if (p.hp <= 0) { killPlayer(room, p, '💀 HP закончилось!'); return; }
+
+  if (p.skimCooldown > 0) p.skimCooldown -= dt;
+  if (p.groundHitCooldown > 0) p.groundHitCooldown -= dt;
+  if (p.flashTimer > 0) p.flashTimer -= dt;
+
+  const targetTuck = keys.tuck ? 1 : 0;
+  p.tuckAmount += (targetTuck - p.tuckAmount) * Math.min(dt * 11, 1);
+  if (keys.tuck) p.tuckDuration += dt;
+  else p.tuckDuration = Math.max(0, p.tuckDuration - dt * 2.5);
+
+  // Чем больше скорость, тем резче поворот: потолок x1.9
+  const turnSpeed = Math.hypot(p.vx, p.vy);
+  const speedT = Math.min(1, Math.max(0, (turnSpeed - 380) / 900));
+  const speedTurnBoost = 1 + 0.9 * Math.pow(speedT, 1.1);
+  const turnRate = (2.95 - p.tuckAmount * 0.4) * (1 + p.tuckAmount * 0.25) * speedTurnBoost;
+  let deltaAngle = 0;
+  if (keys.left) deltaAngle -= turnRate * dt;
+  if (keys.right) deltaAngle += turnRate * dt;
+  p.angle += deltaAngle;
+
+  const distToGround = GROUND_Y - p.y;
+  const isInAir = distToGround > 22;
+  if (isInAir) {
+    p.wasAirborne = true;
+    p.airSpinAccum += deltaAngle;
+    const fullTurn = Math.PI * 2;
+    while (p.airSpinAccum <= -fullTurn) {
+      p.airSpinAccum += fullTurn;
+      p.pendingBackflips++;
+      const flipPts = Math.round(320 * p.combo);
+      addScore(p, flipPts);
+      pushEvent(room, 'flip', p, p.x, p.y - 36, `🔄 САЛЬТО НАЗАД! +${flipPts}`);
+    }
+    while (p.airSpinAccum >= fullTurn) {
+      p.airSpinAccum -= fullTurn;
+      p.pendingFrontflips++;
+      const flipPts = Math.round(280 * p.combo);
+      addScore(p, flipPts);
+      pushEvent(room, 'flip', p, p.x, p.y - 36, `🔃 САЛЬТО ВПЕРЁД! +${flipPts}`);
+    }
+    const normAirAngle = Math.abs(normalizeAngle(p.angle));
+    if ((p.pendingBackflips > 0 || p.pendingFrontflips > 0) &&
+        normAirAngle < 0.42 && Math.abs(p.airSpinAccum) < 0.35) {
+      awardPendingTricks(room, p);
+    }
+  } else {
+    p.airSpinAccum = 0;
+    p.pendingBackflips = 0;
+    p.pendingFrontflips = 0;
+    p.wasAirborne = false;
+  }
+
+  let speed = Math.hypot(p.vx, p.vy);
+  const dirX = Math.cos(p.angle);
+  const dirY = Math.sin(p.angle);
+  const baseGravity = 470;
+  const tuckGravityPenalty = p.tuckAmount * (260 + Math.min(p.tuckDuration * 180, 420));
+  const gravity = baseGravity + tuckGravityPenalty;
+  p.vy += gravity * dt;
+
+  if (p.tuckAmount > 0.5) {
+    // Крылья прижаты: скорость выравнивается по носу, пике разгоняет
+    const diveAlignment = 4.2 * dt;
+    p.vx += (dirX * speed - p.vx) * diveAlignment;
+    p.vy += (dirY * speed - p.vy) * diveAlignment;
+    if (dirY > 0.08) {
+      const diveBoost = dirY * 540 * p.tuckAmount * dt;
+      p.vx += dirX * diveBoost;
+      p.vy += dirY * diveBoost;
+    }
+    p.vx *= (1 - 0.06 * dt);
+    p.vy *= (1 - 0.06 * dt);
+  } else {
+    const wingAlignment = 5.4 * (1 - p.tuckAmount * 0.5) * dt;
+    const currentSpeed = Math.hypot(p.vx, p.vy);
+    p.vx += (dirX * currentSpeed - p.vx) * wingAlignment;
+    p.vy += (dirY * currentSpeed - p.vy) * wingAlignment;
+    const lift = Math.min(p.vx * 0.55, 340) * (1 - p.tuckAmount);
+    p.vy -= lift * dt;
+    const drag = 0.22 * (1 - p.tuckAmount * 0.6);
+    p.vx *= (1 - drag * dt);
+    p.vy *= (1 - drag * dt);
+  }
+
+  if (p.vx < 195) p.vx += (195 - p.vx) * 3.0 * dt;
+  speed = Math.hypot(p.vx, p.vy);
+  const maxSpeed = 1480;
+  if (speed > maxSpeed) {
+    const ratio = maxSpeed / speed;
+    p.vx *= ratio;
+    p.vy *= ratio;
+    speed = maxSpeed;
+  }
+  if (speed < 270 && p.vy > 0 && !keys.left && !keys.right) {
+    p.angle += 0.55 * dt;
+  }
+
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
+
+  const currentMeters = Math.max(0, -p.y / PIXELS_PER_METER);
+  if (currentMeters > p.maxAlt) p.maxAlt = currentMeters;
+  if (currentMeters > p.recordAlt) p.recordAlt = currentMeters;
+
+  for (const marker of ALTITUDE_MARKERS) {
+    if (currentMeters >= marker && !p.passedMarkers.has(marker)) {
+      p.passedMarkers.add(marker);
+      const bonus = marker * 2;
+      addScore(p, bonus);
+      pushEvent(room, 'marker', p, p.x + 40, p.y - 50, `🌟 Высота ${marker} м! +${bonus}`);
+    }
+  }
+
+  // Бреющий полёт и выход из петли у земли
+  const skimDist = GROUND_Y - p.y;
+  const normAngle = normalizeAngle(p.angle);
+  const upsideDown = isUpsideDownOnBack(p.angle);
+  if (skimDist > 0 && skimDist <= SKIM_ZONE_HEIGHT && !upsideDown) {
+    const angleDeg = Math.abs(normAngle * 180 / Math.PI);
+    const closenessFactor = 1 - (skimDist / SKIM_ZONE_HEIGHT);
+    if (angleDeg < 34 && p.tuckAmount < 0.4) {
+      const angleQuality = 1 - (angleDeg / 34);
+      addScore(p, (25 + 95 * closenessFactor * angleQuality) * p.combo * dt);
+    }
+    if (p.vy > 20) {
+      p.wasDescendingInSkim = true;
+    } else if (p.wasDescendingInSkim && p.vy <= 20 && p.skimCooldown <= 0) {
+      p.wasDescendingInSkim = false;
+      if (angleDeg <= 26 && p.tuckAmount < 0.45 && skimDist < 95) {
+        p.skimCooldown = 0.65;
+        p.combo = Math.min(p.combo + 1, 15);
+        const precision = Math.round((1 - angleDeg / 26) * 100);
+        const bonusPts = Math.round((150 + precision * 2) * p.combo);
+        addScore(p, bonusPts);
+        const currentSpd = Math.hypot(p.vx, p.vy);
+        const boostedSpd = Math.min(currentSpd * 1.24 + 170, 1450);
+        const launchAngle = Math.min(normAngle, -0.26);
+        p.vx = Math.cos(launchAngle) * boostedSpd;
+        p.vy = Math.sin(launchAngle) * boostedSpd;
+        p.angle = launchAngle;
+        pushEvent(room, 'skim', p, p.x, p.y - 35,
+          `ИДЕАЛЬНО (${precision}%)! +${bonusPts} (x${p.combo})`);
+      }
+    }
+  } else {
+    p.wasDescendingInSkim = false;
+  }
+
+  if (p.y >= GROUND_Y - 12) {
+    p.y = GROUND_Y - 12;
+    if (upsideDown) {
+      killPlayer(room, p, '💀 УПАЛ НА СПИНУ!');
+      return;
+    }
+    const impactAngleDeg = normAngle * 180 / Math.PI;
+    if (impactAngleDeg > 24 || p.tuckAmount > 0.55) {
+      p.combo = 1;
+      p.vx = Math.max(p.vx * 0.52, 230);
+      p.vy = -210;
+      p.angle = -0.18;
+      if (p.groundHitCooldown <= 0) {
+        p.groundHitCooldown = 0.65;
+        pushEvent(room, 'ground', p, p.x, p.y - 42, 'Жёсткая посадка! -20 HP');
+        damage(room, p, 20);
+        if (!p.alive) return;
+      }
+    } else {
+      p.vy = -Math.max(Math.abs(p.vy) * 0.85, 220);
+      p.angle = Math.min(normAngle, -0.15);
+      if (p.skimCooldown <= 0) {
+        p.skimCooldown = 0.5;
+        p.combo = Math.min(p.combo + 1, 15);
+        const bonusPts = 120 * p.combo;
+        addScore(p, bonusPts);
+        p.vx = Math.min(p.vx * 1.15 + 90, 1400);
+        pushEvent(room, 'skim', p, p.x, p.y - 35,
+          `Скольжение! +${bonusPts} (x${p.combo})`);
+      }
+    }
+  }
+
+  // Мясо: сработало у одного — исчезает у всех
+  for (let i = room.meats.length - 1; i >= 0; i--) {
+    const m = room.meats[i];
+    if (Math.abs(m.x - p.x) > 80 || Math.abs(m.y - p.y) > 80) continue;
+    if (Math.hypot(p.x - m.x, p.y - m.y) < m.radius + 28) {
+      room.meats.splice(i, 1);
+      const healAmount = m.prime ? 25 : 20;
+      const prevHp = p.hp;
+      p.hp = Math.min(MAX_HP, p.hp + healAmount);
+      const actualHealed = Math.round(p.hp - prevHp);
+      const pts = (m.prime ? 250 : 150) * p.combo;
+      addScore(p, pts);
+      p.vx = Math.min(p.vx + (m.prime ? 115 : 65), 1450);
+      pushEvent(room, 'meat', p, m.x, m.y - 20,
+        actualHealed > 0 ? `🍖 +${actualHealed} HP  +${pts}` : `🍖 +${pts} (HP полно!)`);
+    }
+  }
+
+  // Воздушные кольца
+  for (let i = room.rings.length - 1; i >= 0; i--) {
+    const r = room.rings[i];
+    if (Math.abs(r.x - p.x) > 100 || Math.abs(r.y - p.y) > 100) continue;
+    if (Math.hypot(p.x - r.x, p.y - r.y) < r.radius + 24) {
+      room.rings.splice(i, 1);
+      const bonus = 180 * p.combo;
+      addScore(p, bonus);
+      const currentSpd = Math.hypot(p.vx, p.vy);
+      const newSpd = Math.min(Math.max(currentSpd * 1.2, 680), 1450);
+      p.vx = Math.cos(r.angle) * newSpd;
+      p.vy = Math.sin(r.angle) * newSpd;
+      p.angle = r.angle;
+      pushEvent(room, 'ring', p, r.x, r.y - 30, `🌀 Поток! +${bonus}`);
+    }
+  }
+
+  // Бомбы
+  for (let i = room.bombs.length - 1; i >= 0; i--) {
+    const b = room.bombs[i];
+    if (Math.abs(b.x - p.x) > 80 || Math.abs(b.y - p.y) > 80) continue;
+    if (Math.hypot(p.x - b.x, p.y - b.y) < b.radius + 20) {
+      room.bombs.splice(i, 1);
+      p.combo = 1;
+      p.vx *= 0.55;
+      p.vy = Math.max(p.vy, 160);
+      pushEvent(room, 'bomb', p, b.x, b.y - 25, '💣 БАБАХ! -30 HP');
+      damage(room, p, 30);
+      if (!p.alive) return;
+    }
+  }
+
+  // Деревья: удар/пролёт засчитывается каждому игроку отдельно, дерево остаётся
+  for (const t of room.trees) {
+    if (Math.abs(t.x - p.x) > 200) continue;
+    if (t.hitBy.has(p.id)) continue;
+    const crownCenterY = GROUND_Y - t.totalHeight + t.canopyRadiusY * 0.75;
+    const crownTopY = GROUND_Y - t.totalHeight;
+    const dxCrown = (p.x - t.x) / (t.canopyRadiusX + 12);
+    const dyCrown = (p.y - crownCenterY) / (t.canopyRadiusY + 10);
+    const hitCrown = (dxCrown * dxCrown + dyCrown * dyCrown) <= 1.0;
+    const hitTrunk = Math.abs(p.x - t.x) < (t.trunkWidth * 0.5 + 14) &&
+      p.y + 10 > GROUND_Y - t.trunkHeight;
+    if (hitCrown || hitTrunk) {
+      t.hitBy.add(p.id);
+      if (isUpsideDownOnBack(p.angle)) {
+        killPlayer(room, p, '💀 ВРЕЗАЛСЯ НА СПИНЕ!');
+        return;
+      }
+      p.combo = 1;
+      p.vx = Math.max(p.vx * 0.58, 220);
+      p.vy = Math.min(p.vy, -140);
+      pushEvent(room, 'tree', p, t.x, crownTopY - 22, '🌳 Дерево! -22 HP');
+      damage(room, p, 22);
+      if (!p.alive) return;
+    } else if (!t.clearedBy.has(p.id) && p.x > t.x + t.canopyRadiusX + 14) {
+      t.clearedBy.add(p.id);
+      const clearance = crownTopY - p.y;
+      if (clearance >= 0 && clearance <= 115) {
+        const jumpBonus = 100 * p.combo;
+        addScore(p, jumpBonus);
+        pushEvent(room, 'tree', p, t.x, crownTopY - 32,
+          `✨ ПРОЛЁТ НАД КРОНОЙ! +${jumpBonus}`);
+      }
+    }
+  }
+}
+
+// Генерация впереди самого дальнего, уборка далеко позади всех
+function updateWorld(room) {
+  const alive = [...room.players.values()].filter((p) => p.alive);
+  const ref = alive.length ? alive : [...room.players.values()];
+  if (!ref.length) return;
+  const maxX = Math.max(...ref.map((p) => p.x));
+  const minX = Math.min(...ref.map((p) => p.x));
+  while (room.lastSpawnX < maxX + 2800) {
+    room.lastSpawnX += 380 + Math.random() * 140;
+    spawnChunkAt(room, room.lastSpawnX);
+  }
+  const cleanupX = minX - 1400;
+  room.meats = room.meats.filter((m) => m.x > cleanupX);
+  room.rings = room.rings.filter((r) => r.x > cleanupX);
+  room.bombs = room.bombs.filter((b) => b.x > cleanupX);
+  room.trees = room.trees.filter((t) => t.x > cleanupX);
+}
+
+function publicPlayer(p, now) {
+  return {
+    id: p.id, name: p.name, skin: p.skin,
+    x: r1(p.x), y: r1(p.y), vx: r1(p.vx), vy: r1(p.vy),
+    angle: r2(p.angle), tuck: r2(p.tuckAmount),
+    hp: r1(p.hp), lives: p.lives, alive: p.alive, spectator: p.spectator,
+    score: Math.floor(p.score), combo: p.combo,
+    maxAlt: r1(p.maxAlt), recordAlt: r1(p.recordAlt),
+    recordScore: Math.floor(p.recordScore),
+    respawnIn: (!p.alive && !p.spectator && p.respawnAt > now)
+      ? r1((p.respawnAt - now) / 1000) : 0
+  };
+}
+
+function stateMessage(room) {
+  const now = Date.now();
+  const players = [...room.players.values()];
+  const alive = players.filter((p) => p.alive);
+  const ref = alive.length ? alive : players;
+  const minX = ref.length ? Math.min(...ref.map((p) => p.x)) : 0;
+  const maxX = ref.length ? Math.max(...ref.map((p) => p.x)) : 0;
+  // Объекты — только в разумном окне вокруг игроков
+  const lo = minX - 1700;
+  const hi = maxX + 3300;
+  const inWindow = (o) => o.x >= lo && o.x <= hi;
+  const cap = (arr, n) => (arr.length <= n ? arr : arr
+    .map((o) => ({ o, d: Math.min(...ref.map((p) => Math.abs(p.x - o.x))) }))
+    .sort((a, b) => a.d - b.d).slice(0, n).map((e) => e.o));
+  return {
+    type: 'state', tick: room.tick, time: now, gameOver: room.gameOver,
+    players: players.map((p) => publicPlayer(p, now)),
+    objects: {
+      meats: cap(room.meats.filter(inWindow), 250)
+        .map((m) => ({ id: m.id, x: r1(m.x), y: r1(m.y), prime: m.prime })),
+      rings: cap(room.rings.filter(inWindow), 100)
+        .map((r) => ({ id: r.id, x: r1(r.x), y: r1(r.y), angle: r2(r.angle) })),
+      bombs: cap(room.bombs.filter(inWindow), 100)
+        .map((b) => ({ id: b.id, x: r1(b.x), y: r1(b.y) })),
+      trees: cap(room.trees.filter(inWindow), 100)
+        .map((t) => ({
+          id: t.id, x: r1(t.x), trunkHeight: r1(t.trunkHeight),
+          canopyRadiusX: r1(t.canopyRadiusX), canopyRadiusY: r1(t.canopyRadiusY),
+          totalHeight: r1(t.totalHeight)
+        }))
+    },
+    events: room.events
+  };
+}
+
+function tickRoom(room) {
+  room.tick++;
+  const now = Date.now();
+  for (const p of room.players.values()) {
+    if (!p.alive && !p.spectator && p.respawnAt && now >= p.respawnAt) {
+      respawnPlayer(room, p);
+    }
+  }
+  const dt = (TICK_MS / 1000) / SUBSTEPS;
+  for (let s = 0; s < SUBSTEPS; s++) {
+    for (const p of room.players.values()) {
+      if (p.alive) updatePlayer(room, p, dt);
+    }
+  }
+  updateWorld(room);
+  const msg = stateMessage(room);
+  room.events = [];
+  for (const p of room.players.values()) send(p.ws, msg);
+}
+
+setInterval(() => {
+  for (const room of rooms.values()) {
+    if (room.players.size > 0) tickRoom(room);
+  }
+}, TICK_MS);
+
+// --- Вход/выход ---
+function leaveRoom(ws, silent) {
+  const room = ws.room;
+  const player = ws.player;
+  ws.room = null;
+  ws.player = null;
+  if (!room || !player) return;
+  room.players.delete(player.id);
+  if (room.players.size === 0) {
+    rooms.delete(room.code); // пустая комната удаляется вместе с рекордами
+  } else if (!silent) {
+    systemChat(room, `👋 ${player.name} вышел из комнаты`);
+  }
+  broadcastLobby();
+}
+
+function joinRoom(ws, room, name, skin) {
+  const player = makePlayer(ws, name, skin);
+  const lx = leaderX(room, null);
+  placeAtStart(room, player, lx === null ? 0 : lx);
+  room.players.set(player.id, player);
+  ws.room = room;
+  ws.player = player;
+  send(ws, { type: 'joined', code: room.code, you: player.id, public: room.public });
+  systemChat(room, `🐉 ${player.name} вошёл в комнату`);
+  broadcastLobby();
+}
+
+function newGame(room, byPlayer) {
+  resetWorld(room);
+  room.gameOver = false;
+  let i = 0;
+  for (const p of room.players.values()) {
+    p.lives = START_LIVES;
+    p.score = 0;
+    p.hp = MAX_HP;
+    p.alive = true;
+    p.spectator = false;
+    p.respawnAt = 0;
+    p.combo = 1;
+    p.maxAlt = 0;
+    p.passedMarkers.clear();
+    p.input = { left: false, right: false, tuck: false };
+    // рекорды комнаты (recordAlt/recordScore) сохраняются
+    placeAtStart(room, p, -i * 70);
+    p.y = -280 - i * 45;
+    i++;
+  }
+  systemChat(room, `🔄 ${byPlayer.name} начал новую игру! У всех снова 5 жизней.`);
+}
+
+// --- HTTP: игра на '/', /health -> ok ---
+const indexPath = path.join(__dirname, 'index.html');
+const server = http.createServer((req, res) => {
+  const url = (req.url || '/').split('?')[0];
+  if (url === '/health') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('ok');
+    return;
+  }
+  if (url === '/' || url === '/index.html') {
+    fs.readFile(indexPath, (err, data) => {
+      if (err) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('index.html не найден');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(req.method === 'HEAD' ? undefined : data);
+    });
+    return;
+  }
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Не найдено');
 });
 
-const wss = new WebSocketServer({ server: httpServer });
+const wss = new WebSocketServer({ server, maxPayload: 16 * 1024 });
 
 wss.on('connection', (ws) => {
-  ws.playerId = null;
-  ws.roomCode = null;
-  sendLobby(ws);
+  ws.room = null;
+  ws.player = null;
+  ws.isAlive = true;
+  clients.add(ws);
+  send(ws, lobbyMessage());
+  ws.on('pong', () => { ws.isAlive = true; });
 
-  ws.on('message', (raw) => {
+  ws.on('message', (data) => {
     let msg;
-    try { msg = JSON.parse(raw); } catch { return; }
+    try { msg = JSON.parse(String(data)); } catch (e) { return; }
     if (!msg || typeof msg.type !== 'string') return;
 
-    if (msg.type === 'lobby') {
-      if (!ws.playerId) sendLobby(ws);
-      return;
-    }
-
-    if (msg.type === 'create' || msg.type === 'join') {
-      if (ws.playerId) return;
-      let room;
-      if (msg.type === 'create') {
-        const code = makeCode();
-        room = { code, players: new Map(), balls: [], earthWalls: [], events: [], isPublic: msg.public !== false };
-        rooms.set(code, room);
-      } else {
-        const code = String(msg.code || '').trim().toUpperCase();
-        room = rooms.get(code);
-        if (!room) return send(ws, { type: 'error', message: 'Комната не найдена. Проверь код.' });
-        if (room.players.size >= MAX_PLAYERS) {
-          return send(ws, { type: 'error', message: 'Комната заполнена (уже 5 игроков).' });
-        }
+    switch (msg.type) {
+      case 'create': {
+        leaveRoom(ws, true);
+        const room = createRoom(msg.public !== false);
+        joinRoom(ws, room, sanitizeName(msg.name), sanitizeSkin(msg.skin));
+        break;
       }
-      const idx = room.players.size;
-      const spawn = SPAWNS[idx % SPAWNS.length];
-      const player = {
-        id: nextId++, ws, name: cleanName(msg.name), color: COLORS[idx % COLORS.length],
-        x: spawn.x, y: spawn.y, hp: HP_MAX, mana: MANA_MAX, alive: true, respawnAt: 0,
-        kills: 0, deaths: 0, aim: 0, lastChat: 0, lastDamageAt: 0,
-        shieldUntil: 0, waterUntil: 0, jumpStartAt: 0, jumpUntil: 0,
-        lastCast: { fire: 0, earth: 0, air: 0, water: 0 },
-        input: { mx: 0, my: 0, aim: 0, firing: false },
-      };
-      room.players.set(player.id, player);
-      ws.playerId = player.id;
-      ws.roomCode = room.code;
-      send(ws, {
-        type: 'joined', id: player.id, code: room.code, maxPlayers: MAX_PLAYERS,
-        map: { w: MAP.w, h: MAP.h, walls: WALLS, zones: ZONES, pond: POND, decor: DECOR },
-        spells: SPELLS,
-      });
-      broadcastChat(room, { type: 'chat', system: true, text: `${player.name} теперь в игре 🧙`, t: Date.now() });
-      broadcastLobby();
-      return;
+      case 'join': {
+        const code = String(msg.code == null ? '' : msg.code).trim().toUpperCase();
+        const room = rooms.get(code);
+        if (!room) {
+          send(ws, { type: 'error', message: 'Комната не найдена. Проверь код.' });
+          break;
+        }
+        if (ws.room !== room && room.players.size >= MAX_PLAYERS) {
+          send(ws, { type: 'error', message: 'Комната полная: уже 5 игроков.' });
+          break;
+        }
+        leaveRoom(ws, true);
+        joinRoom(ws, room, sanitizeName(msg.name), sanitizeSkin(msg.skin));
+        break;
+      }
+      case 'input': {
+        if (ws.player) {
+          ws.player.input = {
+            left: msg.left === true,
+            right: msg.right === true,
+            tuck: msg.tuck === true
+          };
+        }
+        break;
+      }
+      case 'chat': {
+        const room = ws.room;
+        const p = ws.player;
+        if (!room || !p) break;
+        const text = String(msg.text == null ? '' : msg.text)
+          .replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+        if (!text) break;
+        const now = Date.now();
+        if (now - p.lastChatAt < 500) break; // анти-спам: 1 сообщение / 500 мс
+        p.lastChatAt = now;
+        const out = { type: 'chat', name: p.name, text, time: now, system: false };
+        for (const pl of room.players.values()) send(pl.ws, out);
+        break;
+      }
+      case 'newGame': {
+        if (ws.room && ws.player) newGame(ws.room, ws.player);
+        break;
+      }
+      case 'leave': {
+        leaveRoom(ws, false);
+        send(ws, lobbyMessage());
+        break;
+      }
+      case 'testKill': {
+        if (ALLOW_TEST_HOOKS && ws.room && ws.player && ws.player.alive) {
+          killPlayer(ws.room, ws.player, '💀 Тестовая смерть');
+        }
+        break;
+      }
+      default:
+        break; // мусорные сообщения игнорируем
     }
-
-    const room = rooms.get(ws.roomCode);
-    const p = room && room.players.get(ws.playerId);
-    if (!p) return;
-
-    if (msg.type === 'input') {
-      // Клиент шлёт ТОЛЬКО ввод. Позицию от клиента не принимаем вообще.
-      let mx = Number(msg.mx), my = Number(msg.my), aim = Number(msg.aim);
-      if (!Number.isFinite(mx) || !Number.isFinite(my) || !Number.isFinite(aim)) return;
-      const len = Math.hypot(mx, my);
-      if (len > 1) { mx /= len; my /= len; }
-      p.input = { mx, my, aim, firing: msg.firing === true };
-      return;
-    }
-
-    if (msg.type === 'jump') {
-      tryJump(room, p, Date.now());
-      return;
-    }
-
-    if (msg.type === 'cast') {
-      // действие стихии: сервер сам проверит ману и КД
-      castSpell(room, p, String(msg.spell || ''), Number(msg.aim), Date.now());
-      return;
-    }
-
-    if (msg.type === 'chat') {
-      const text = String(msg.text || '').trim().slice(0, CHAT_MAX_LEN);
-      if (!text) return;
-      const now = Date.now();
-      if (now - p.lastChat < CHAT_INTERVAL_MS) return;
-      p.lastChat = now;
-      broadcastChat(room, {
-        type: 'chat', system: false, id: p.id, name: p.name, color: p.color, text, t: now,
-      });
-    }
-    // любые другие типы сообщений игнорируем
   });
 
-  const leave = () => {
-    const room = rooms.get(ws.roomCode);
-    if (room && ws.playerId) {
-      const p = room.players.get(ws.playerId);
-      room.players.delete(ws.playerId);
-      room.balls = room.balls.filter(b => b.owner !== ws.playerId);
-      room.earthWalls = room.earthWalls.filter(w => w.owner !== ws.playerId);
-      if (p && room.players.size > 0) {
-        broadcastChat(room, { type: 'chat', system: true, text: `${p.name} больше не в игре`, t: Date.now() });
-      }
-      if (room.players.size === 0) rooms.delete(room.code);
-      broadcastLobby();
-    }
-    ws.playerId = null; ws.roomCode = null;
-  };
-  ws.on('close', leave);
-  ws.on('error', leave);
+  ws.on('close', () => {
+    clients.delete(ws);
+    leaveRoom(ws, false);
+  });
+  ws.on('error', () => { /* close придёт следом */ });
 });
 
-// --- Игровой цикл: авторитетная симуляция 30 Гц ---
-let lastTick = Date.now();
+// Держим соединения живыми (Render/прокси любят рвать тихие сокеты)
 setInterval(() => {
-  const now = Date.now();
-  const dt = Math.min(0.1, (now - lastTick) / 1000);
-  lastTick = now;
-
-  for (const room of rooms.values()) {
-    const obs = obstacles(room);
-
-    for (const p of room.players.values()) {
-      if (!p.alive) {
-        if (now >= p.respawnAt) {
-          const s = SPAWNS[Math.floor(Math.random() * SPAWNS.length)];
-          p.x = s.x; p.y = s.y; p.hp = HP_MAX; p.mana = MANA_MAX; p.alive = true;
-          p.jumpStartAt = 0; p.jumpUntil = 0;
-          room.events.push({ kind: 'respawn', x: p.x, y: p.y });
-        }
-        continue;
-      }
-      // движение с коллизиями: отдельно по осям, чтобы скользить вдоль стен
-      const nx = Math.max(PLAYER_R, Math.min(MAP.w - PLAYER_R, p.x + p.input.mx * PLAYER_SPEED * dt));
-      if (!obs.some(r => circleHitsRect(nx, p.y, PLAYER_R, r)) && !inPond(nx, p.y, PLAYER_R)) p.x = nx;
-      const ny = Math.max(PLAYER_R, Math.min(MAP.h - PLAYER_R, p.y + p.input.my * PLAYER_SPEED * dt));
-      if (!obs.some(r => circleHitsRect(p.x, ny, PLAYER_R, r)) && !inPond(p.x, ny, PLAYER_R)) p.y = ny;
-      p.aim = p.input.aim;
-      p.moving = Math.hypot(p.input.mx, p.input.my) > 0.1;
-      // приземление: событие для пыли на клиенте (коллизии в прыжке те же,
-      // стены/деревья/воду прыжком не перепрыгнуть)
-      if (p.jumpStartAt && now >= p.jumpUntil) {
-        p.jumpStartAt = 0;
-        room.events.push({ kind: 'land', x: Math.round(p.x), y: Math.round(p.y) });
-      }
-
-      // мана регенится всегда, HP — только вне боя
-      p.mana = Math.min(MANA_MAX, p.mana + MANA_REGEN * (nearPond(p.x, p.y) ? POND_MANA_MULT : 1) * dt);
-      if (now - p.lastDamageAt > HP_REGEN_DELAY_MS) {
-        p.hp = Math.min(HP_MAX, p.hp + HP_REGEN * dt);
-      }
-
-      // зажатый огонь (правый джойстик / ЛКМ / кнопка 🔥) — то же заклинание огня
-      if (p.input.firing) castSpell(room, p, 'fire', p.input.aim, now);
-    }
-
-    // огненные шары: движение, стены, стенки, отражения, попадания
-    room.balls = room.balls.filter(b => {
-      // два подшага, чтобы быстрый шар не пролетал сквозь тонкие стенки
-      for (let step = 0; step < 2; step++) {
-        b.x += b.vx * dt / 2; b.y += b.vy * dt / 2;
-        if (now - b.born > FIRE_LIFE_MS || b.x < 0 || b.x > MAP.w || b.y < 0 || b.y > MAP.h) return false;
-
-        // стена карты или каменная стенка
-        for (const r of obs) {
-          if (pointInRect(b.x, b.y, r, 3)) {
-            if (r.earth) {
-              r.earth.hp -= FIRE_DMG;
-              room.events.push({ kind: 'earthHit', x: Math.round(b.x), y: Math.round(b.y) });
-              if (r.earth.hp <= 0) {
-                room.earthWalls = room.earthWalls.filter(w => w !== r.earth);
-                room.events.push({ kind: 'earthCrumble', x: Math.round(r.earth.x), y: Math.round(r.earth.y) });
-              }
-            } else {
-              room.events.push({ kind: 'wallHit', x: Math.round(b.x), y: Math.round(b.y) });
-            }
-            return false;
-          }
-        }
-
-        // маги
-        for (const p of room.players.values()) {
-          if (!p.alive || p.id === b.owner) continue;
-          if (Math.hypot(p.x - b.x, p.y - b.y) > PLAYER_R + 6) continue;
-
-          if (now < p.shieldUntil) {
-            // 💨 отражение: шар летит обратно в стрелявшего и теперь принадлежит отразившему
-            const shooter = room.players.get(b.owner);
-            let ang;
-            if (shooter && shooter.alive) ang = Math.atan2(shooter.y - b.y, shooter.x - b.x);
-            else ang = Math.atan2(-b.vy, -b.vx);
-            const speed = Math.hypot(b.vx, b.vy) * 1.1;
-            b.vx = Math.cos(ang) * speed; b.vy = Math.sin(ang) * speed;
-            b.owner = p.id; b.born = now; // отражённому шару даём полное время жизни
-            // отодвигаем шар от мага, чтобы он сразу не врезался обратно
-            b.x = p.x + Math.cos(ang) * (PLAYER_R + 14);
-            b.y = p.y + Math.sin(ang) * (PLAYER_R + 14);
-            room.events.push({ kind: 'reflect', x: Math.round(p.x), y: Math.round(p.y) });
-            return true; // шар жив, дальше летит в другую сторону
-          }
-          if (now < p.waterUntil) {
-            // 💧 водная защита тушит шар без урона
-            room.events.push({ kind: 'extinguish', x: Math.round(b.x), y: Math.round(b.y) });
-            return false;
-          }
-          damagePlayer(room, p, FIRE_DMG, b.owner, now);
-          return false;
-        }
-      }
-      return true;
-    });
-
-    // снапшот всем в комнате
-    const snapshot = JSON.stringify({
-      type: 'state', t: now,
-      players: [...room.players.values()].map(p => ({
-        id: p.id, name: p.name, color: p.color, x: Math.round(p.x), y: Math.round(p.y),
-        hp: Math.round(p.hp), mana: Math.round(p.mana), alive: p.alive, aim: p.aim,
-        moving: !!p.moving, kills: p.kills, deaths: p.deaths, nearPond: nearPond(p.x, p.y),
-        z: jumpHeight(p, now), jumping: now < p.jumpUntil,
-        shield: Math.max(0, p.shieldUntil - now), water: Math.max(0, p.waterUntil - now),
-        cd: {
-          fire: Math.max(0, SPELLS.fire.cd - (now - p.lastCast.fire)),
-          earth: Math.max(0, SPELLS.earth.cd - (now - p.lastCast.earth)),
-          air: Math.max(0, SPELLS.air.cd - (now - p.lastCast.air)),
-          water: Math.max(0, SPELLS.water.cd - (now - p.lastCast.water)),
-        },
-        respawnIn: p.alive ? 0 : Math.max(0, Math.ceil((p.respawnAt - now) / 1000)),
-      })),
-      balls: room.balls.map(b => ({ x: Math.round(b.x), y: Math.round(b.y) })),
-      earthWalls: room.earthWalls.map(w => ({
-        id: w.id, x: Math.round(w.x), y: Math.round(w.y), hp: w.hp, maxHp: w.maxHp,
-      })),
-      events: room.events,
-    });
-    room.events = [];
-    for (const p of room.players.values()) {
-      if (p.ws.readyState === p.ws.OPEN) p.ws.send(snapshot);
-    }
+  for (const ws of clients) {
+    if (!ws.isAlive) { try { ws.terminate(); } catch (e) {} continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch (e) {}
   }
-}, 1000 / TICK_HZ);
+}, 30000);
 
-httpServer.listen(PORT, '0.0.0.0', () => {
-  console.log(`Магическая арена запущена: http://0.0.0.0:${PORT} (тик ${TICK_HZ} Гц)`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Небесный Дракончик онлайн: порт ${PORT}`);
 });

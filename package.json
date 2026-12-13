@@ -1,1 +1,16 @@
-{"dependencies":{"ws":"^8.18.0"},"description":"Прототип онлайн-арены до 5 игроков: Node.js + WebSocket, авторитетный сервер 30 Гц","engines":{"node":">=18"},"main":"server.js","name":"online-arena-prototype","scripts":{"start":"node server.js","test":"node test.js"},"version":"1.0.0"}
+{
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "description": "Небесный Дракончик онлайн до 5 игроков: Node.js + WebSocket, авторитетный сервер 30 Гц",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "online-arena-prototype",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "version": "1.0.0"
+}
