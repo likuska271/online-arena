@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Онлайн-арена котиков</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family: system-ui, sans-serif; background:#1e1b2e; color:#fff; overflow:hidden; touch-action:none; }
+  #join { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:20px; text-align:center; }
+  #join h1 { margin:0; font-size:30px; }
+  #join p { margin:0; opacity:.75; max-width:340px; }
+  input { width:min(320px,90vw); padding:14px; font-size:18px; border-radius:14px; border:2px solid #a78bfa; background:#2a2545; color:#fff; text-align:center; }
+  #codeInput { text-transform:uppercase; letter-spacing:4px; font-weight:700; }
+  button { width:min(320px,90vw); padding:14px; font-size:18px; font-weight:700; border:0; border-radius:14px; background:#8b5cf6; color:#fff; cursor:pointer; }
+  button.secondary { background:#3b3560; }
+  #error { color:#fda4af; min-height:22px; font-weight:600; }
+  #game { position:fixed; inset:0; display:none; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #hud { position:absolute; top:0; left:0; right:0; display:flex; justify-content:space-between; align-items:flex-start; padding:10px; pointer-events:none; gap:8px; }
+  .panel { background:rgba(20,16,40,.72); border-radius:14px; padding:8px 12px; font-size:14px; pointer-events:auto; }
+  #roomCode { font-size:24px; font-weight:800; letter-spacing:3px; }
+  .panel button { width:auto; padding:6px 10px; font-size:13px; border-radius:9px; margin-top:4px; }
+  #players div { white-space:nowrap; }
+  .stick { position:absolute; width:110px; height:110px; border-radius:50%; border:2px solid rgba(255,255,255,.35);
+           background:rgba(255,255,255,.08); display:none; pointer-events:none; transform:translate(-50%,-50%); }
+  .knob { position:absolute; left:50%; top:50%; width:48px; height:48px; border-radius:50%;
+          background:rgba(255,255,255,.45); transform:translate(-50%,-50%); }
+  #hint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; opacity:.65; pointer-events:none; }
+</style>
+</head>
+<body>
+
+<div id="join">
+  <h1>🐱 Онлайн-арена</h1>
+  <p>До 5 игроков в реальном времени. Левый джойстик — движение, правый — прицел и стрельба.</p>
+  <input id="nameInput" maxlength="16" placeholder="Твоё имя">
+  <button id="createBtn">Создать комнату</button>
+  <input id="codeInput" maxlength="5" placeholder="КОД КОМНАТЫ">
+  <button id="joinBtn" class="secondary">Войти по коду</button>
+  <div id="error"></div>
+</div>
+
+<div id="game">
+  <canvas id="cv"></canvas>
+  <div id="hud">
+    <div class="panel">
+      <div>Комната</div>
+      <div id="roomCode">-----</div>
+      <button id="copyCode">Копировать код</button>
+      <button id="copyLink">Копировать ссылку</button>
+    </div>
+    <div class="panel" id="players"></div>
+  </div>
+  <div class="stick" id="stickL"><div class="knob"></div></div>
+  <div class="stick" id="stickR"><div class="knob"></div></div>
+  <div id="hint">Слева — идти, справа — целиться и стрелять. На компьютере: WASD + мышь.</div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const ARENA = { w: 960, h: 640 };
+let ws = null, myId = null, roomCode = '';
+let latest = { players: [], bullets: [] };
+const shown = new Map(); // id -> {x,y} сглаженные позиции для интерполяции
+const input = { mx: 0, my: 0, aim: 0, firing: false };
+
+// код комнаты из ссылки ?room=CODE
+const urlRoom = new URLSearchParams(location.search).get('room');
+if (urlRoom) $('codeInput').value = urlRoom.toUpperCase().slice(0, 5);
+$('nameInput').value = localStorage.getItem('arenaName') || '';
+
+function wsUrl() {
+  if (location.protocol === 'file:') return 'ws://localhost:3000';
+  return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+}
+function connect(action) {
+  const name = $('nameInput').value.trim() || 'Котик';
+  localStorage.setItem('arenaName', name);
+  $('error').textContent = 'Подключаюсь… (бесплатный сервер может просыпаться до минуты)';
+  ws = new WebSocket(wsUrl());
+  ws.onopen = () => ws.send(JSON.stringify(action === 'create'
+    ? { type: 'create', name }
+    : { type: 'join', name, code: $('codeInput').value.trim().toUpperCase() }));
+  ws.onmessage = ev => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'error') { $('error').textContent = msg.message; ws.close(); }
+    if (msg.type === 'joined') {
+      myId = msg.id; roomCode = msg.code;
+      $('roomCode').textContent = roomCode;
+      history.replaceState(null, '', '?room=' + roomCode);
+      $('join').style.display = 'none';
+      $('game').style.display = 'block';
+      resize();
+    }
+    if (msg.type === 'state') { latest = msg; renderPlayersList(); }
+  };
+  ws.onclose = () => { if (!myId) $('error').textContent = 'Не удалось подключиться. Попробуй ещё раз.'; };
+}
+$('createBtn').onclick = () => connect('create');
+$('joinBtn').onclick = () => {
+  if ($('codeInput').value.trim().length !== 5) { $('error').textContent = 'Код комнаты — 5 символов.'; return; }
+  connect('join');
+};
+async function copyText(text, btn) {
+  try { await navigator.clipboard.writeText(text); btn.textContent = 'Скопировано ✓'; }
+  catch { btn.textContent = text; }
+  setTimeout(() => btn.textContent = btn.id === 'copyCode' ? 'Копировать код' : 'Копировать ссылку', 1800);
+}
+$('copyCode').onclick = e => copyText(roomCode, e.target);
+$('copyLink').onclick = e => copyText(location.origin + location.pathname + '?room=' + roomCode, e.target);
+
+// --- ввод: два виртуальных джойстика (twin-stick) ---
+const sticks = {
+  L: { el: $('stickL'), id: null, cx: 0, cy: 0 },
+  R: { el: $('stickR'), id: null, cx: 0, cy: 0 },
+};
+function stickVector(s, x, y) {
+  let dx = x - s.cx, dy = y - s.cy;
+  const len = Math.hypot(dx, dy), max = 48;
+  if (len > max) { dx = dx / len * max; dy = dy / len * max; }
+  s.el.querySelector('.knob').style.transform =
+    `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+  return { x: dx / max, y: dy / max, mag: Math.min(1, len / max) };
+}
+addEventListener('pointerdown', e => {
+  if (!myId || e.target.closest('.panel')) return;
+  const s = e.clientX < innerWidth / 2 ? sticks.L : sticks.R;
+  if (s.id !== null) return;
+  s.id = e.pointerId; s.cx = e.clientX; s.cy = e.clientY;
+  s.el.style.display = 'block'; s.el.style.left = e.clientX + 'px'; s.el.style.top = e.clientY + 'px';
+  stickVector(s, e.clientX, e.clientY);
+});
+addEventListener('pointermove', e => {
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  for (const key of ['L', 'R']) {
+    const s = sticks[key];
+    if (s.id !== e.pointerId) continue;
+    const v = stickVector(s, e.clientX, e.clientY);
+    if (key === 'L') { input.mx = v.mag > 0.15 ? v.x : 0; input.my = v.mag > 0.15 ? v.y : 0; }
+    if (key === 'R' && v.mag > 0.25) { input.aim = Math.atan2(v.y, v.x); input.firing = true; }
+  }
+});
+function pointerEnd(e) {
+  for (const key of ['L', 'R']) {
+    const s = sticks[key];
+    if (s.id !== e.pointerId) continue;
+    s.id = null; s.el.style.display = 'none';
+    if (key === 'L') { input.mx = 0; input.my = 0; }
+    if (key === 'R') input.firing = false;
+  }
+}
+addEventListener('pointerup', pointerEnd);
+addEventListener('pointercancel', pointerEnd);
+
+// --- клавиатура и мышь для компьютера ---
+const keys = {}, mouse = { x: 0, y: 0, down: false };
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+addEventListener('mousedown', e => { if (myId && !e.target.closest('.panel')) mouse.down = true; });
+addEventListener('mouseup', () => mouse.down = false);
+
+// шлём ввод 30 раз в секунду, как тик сервера
+setInterval(() => {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !myId) return;
+  if (sticks.L.id === null) {
+    input.mx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+    input.my = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+  }
+  if (sticks.R.id === null) {
+    const me = latest.players.find(p => p.id === myId);
+    if (me) {
+      const s = viewScale(), ox = viewOffsetX(), oy = viewOffsetY();
+      input.aim = Math.atan2((mouse.y - oy) / s - me.y, (mouse.x - ox) / s - me.x);
+    }
+    input.firing = mouse.down || !!keys[' '];
+  }
+  ws.send(JSON.stringify({ type: 'input', mx: input.mx, my: input.my, aim: input.aim, firing: input.firing }));
+}, 1000 / 30);
+
+// --- отрисовка с интерполяцией чужих игроков ---
+const cv = $('cv'), ctx = cv.getContext('2d');
+function resize() { cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; }
+addEventListener('resize', resize); resize();
+const viewScale = () => Math.min(innerWidth / ARENA.w, innerHeight / ARENA.h);
+const viewOffsetX = () => (innerWidth - ARENA.w * viewScale()) / 2;
+const viewOffsetY = () => (innerHeight - ARENA.h * viewScale()) / 2;
+
+function renderPlayersList() {
+  $('players').innerHTML = latest.players
+    .slice().sort((a, b) => b.kills - a.kills)
+    .map(p => `<div><span style="color:${p.color}">●</span> ${p.name}${p.id === myId ? ' (ты)' : ''} — ☠ ${p.kills}</div>`)
+    .join('') + `<div style="opacity:.6">${latest.players.length}/5 игроков</div>`;
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  const s = viewScale() * devicePixelRatio;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#241f42'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.translate(viewOffsetX() * devicePixelRatio, viewOffsetY() * devicePixelRatio);
+  ctx.scale(s, s);
+  // поле
+  ctx.fillStyle = '#322a5c'; ctx.fillRect(0, 0, ARENA.w, ARENA.h);
+  ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.lineWidth = 1;
+  for (let x = 0; x <= ARENA.w; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ARENA.h); ctx.stroke(); }
+  for (let y = 0; y <= ARENA.h; y += 80) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(ARENA.w, y); ctx.stroke(); }
+  ctx.strokeStyle = '#a78bfa'; ctx.lineWidth = 4; ctx.strokeRect(0, 0, ARENA.w, ARENA.h);
+
+  const aliveIds = new Set();
+  for (const p of latest.players) {
+    aliveIds.add(p.id);
+    // интерполяция: показываемая позиция плавно догоняет серверную
+    let d = shown.get(p.id);
+    if (!d) { d = { x: p.x, y: p.y }; shown.set(p.id, d); }
+    const k = p.id === myId ? 0.45 : 0.28;
+    d.x += (p.x - d.x) * k; d.y += (p.y - d.y) * k;
+
+    if (!p.alive) {
+      ctx.font = 'bold 20px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+      if (p.id === myId) ctx.fillText(`Ты погибла. Возрождение через ${p.respawnIn}…`, ARENA.w / 2, ARENA.h / 2);
+      continue;
+    }
+    // ствол по направлению прицела
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(d.x, d.y);
+    ctx.lineTo(d.x + Math.cos(p.aim) * 30, d.y + Math.sin(p.aim) * 30); ctx.stroke();
+    // тело
+    ctx.beginPath(); ctx.arc(d.x, d.y, 18, 0, Math.PI * 2);
+    ctx.fillStyle = p.color; ctx.fill();
+    ctx.lineWidth = p.id === myId ? 4 : 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+    ctx.font = '20px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('🐱', d.x, d.y + 1);
+    // имя и HP
+    ctx.font = 'bold 14px system-ui'; ctx.fillStyle = '#fff';
+    ctx.fillText(p.name, d.x, d.y - 34);
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(d.x - 22, d.y - 28, 44, 6);
+    ctx.fillStyle = p.hp > 40 ? '#4ade80' : '#f87171';
+    ctx.fillRect(d.x - 22, d.y - 28, 44 * Math.max(0, p.hp) / 100, 6);
+  }
+  for (const id of shown.keys()) if (!aliveIds.has(id)) shown.delete(id);
+
+  ctx.fillStyle = '#fde68a';
+  for (const b of latest.bullets) { ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI * 2); ctx.fill(); }
+}
+draw();
+</script>
+</body>
+</html>
