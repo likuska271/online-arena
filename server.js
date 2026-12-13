@@ -14,6 +14,8 @@ const BULLET_SPEED = 560;      // px/s
 const BULLET_DMG = 20;
 const FIRE_INTERVAL_MS = 170;  // лимит частоты стрельбы на сервере (~6/сек)
 const RESPAWN_MS = 3000;
+const CHAT_MAX_LEN = 200;      // длиннее обрезаем
+const CHAT_INTERVAL_MS = 500;  // анти-спам: не чаще 1 сообщения в 500 мс
 const COLORS = ['#a78bfa', '#f472b6', '#38bdf8', '#4ade80', '#fbbf24'];
 const SPAWNS = [
   { x: 120, y: 120 }, { x: 840, y: 120 }, { x: 120, y: 520 },
@@ -37,6 +39,12 @@ function cleanName(name) {
 }
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+}
+function broadcastChat(room, obj) {
+  const raw = JSON.stringify(obj);
+  for (const p of room.players.values()) {
+    if (p.ws.readyState === p.ws.OPEN) p.ws.send(raw);
+  }
 }
 
 // --- HTTP: раздаём клиент, чтобы один сервис обслуживал и страницу, и WebSocket ---
@@ -86,13 +94,14 @@ wss.on('connection', (ws) => {
       const player = {
         id: nextId++, ws, name: cleanName(msg.name), color: COLORS[idx % COLORS.length],
         x: spawn.x, y: spawn.y, hp: 100, alive: true, respawnAt: 0,
-        kills: 0, deaths: 0, aim: 0, lastShot: 0,
+        kills: 0, deaths: 0, aim: 0, lastShot: 0, lastChat: 0,
         input: { mx: 0, my: 0, aim: 0, firing: false },
       };
       room.players.set(player.id, player);
       ws.playerId = player.id;
       ws.roomCode = room.code;
       send(ws, { type: 'joined', id: player.id, code: room.code, arena: ARENA, maxPlayers: MAX_PLAYERS });
+      broadcastChat(room, { type: 'chat', system: true, text: `${player.name} теперь в игре 🐱`, t: Date.now() });
       return;
     }
 
@@ -106,6 +115,21 @@ wss.on('connection', (ws) => {
       const len = Math.hypot(mx, my);
       if (len > 1) { mx /= len; my /= len; } // нельзя бежать быстрее максимума
       p.input = { mx, my, aim, firing: msg.firing === true };
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      const room = rooms.get(ws.roomCode);
+      const p = room && room.players.get(ws.playerId);
+      if (!p) return; // писать могут только игроки в комнате
+      const text = String(msg.text || '').trim().slice(0, CHAT_MAX_LEN);
+      if (!text) return;
+      const now = Date.now();
+      if (now - p.lastChat < CHAT_INTERVAL_MS) return; // анти-спам
+      p.lastChat = now;
+      broadcastChat(room, {
+        type: 'chat', system: false, id: p.id, name: p.name, color: p.color, text, t: now,
+      });
     }
     // любые другие типы сообщений игнорируем
   });
@@ -113,8 +137,12 @@ wss.on('connection', (ws) => {
   const leave = () => {
     const room = rooms.get(ws.roomCode);
     if (room && ws.playerId) {
+      const p = room.players.get(ws.playerId);
       room.players.delete(ws.playerId);
       room.bullets = room.bullets.filter(b => b.owner !== ws.playerId);
+      if (p && room.players.size > 0) {
+        broadcastChat(room, { type: 'chat', system: true, text: `${p.name} больше не в игре`, t: Date.now() });
+      }
       if (room.players.size === 0) rooms.delete(room.code); // пустая комната удаляется
     }
     ws.playerId = null; ws.roomCode = null;

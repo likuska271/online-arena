@@ -27,6 +27,28 @@
   .knob { position:absolute; left:50%; top:50%; width:48px; height:48px; border-radius:50%;
           background:rgba(255,255,255,.45); transform:translate(-50%,-50%); }
   #hint { position:absolute; bottom:8px; left:0; right:0; text-align:center; font-size:13px; opacity:.65; pointer-events:none; }
+  #chatUI { position:absolute; left:10px; bottom:34px; z-index:5; }
+  #chatBtn { position:relative; width:54px; height:54px; padding:0; border-radius:50%; font-size:24px;
+             background:rgba(20,16,40,.82); border:2px solid rgba(255,255,255,.35); }
+  #chatBadge { position:absolute; top:-4px; right:-4px; min-width:22px; height:22px; padding:0 5px;
+               border-radius:11px; background:#f43f5e; color:#fff; font-size:13px; font-weight:800;
+               line-height:22px; text-align:center; display:none; }
+  #chatPanel { display:none; flex-direction:column; width:min(340px,86vw); height:min(320px,52vh);
+               margin-bottom:8px; background:rgba(20,16,40,.92); border:2px solid rgba(255,255,255,.22);
+               border-radius:16px; overflow:hidden; }
+  #chatPanel.open { display:flex; }
+  #chatHead { display:flex; justify-content:space-between; align-items:center; padding:8px 12px;
+              font-weight:700; border-bottom:1px solid rgba(255,255,255,.14); }
+  #chatClose { width:auto; padding:2px 10px; font-size:16px; background:#3b3560; border-radius:9px; }
+  #chatMsgs { flex:1; overflow-y:auto; padding:8px 12px; font-size:15px; line-height:1.35;
+              touch-action:pan-y; word-break:break-word; }
+  #chatMsgs .msg { margin:0 0 6px; }
+  #chatMsgs .time { opacity:.55; font-size:12px; }
+  #chatMsgs .nick { font-weight:800; }
+  #chatMsgs .system { opacity:.7; font-style:italic; }
+  #chatRow { display:flex; gap:8px; padding:8px; border-top:1px solid rgba(255,255,255,.14); }
+  #chatInput { flex:1; width:auto; min-width:0; padding:10px 12px; font-size:16px; text-align:left; }
+  #chatSend { width:auto; padding:10px 14px; font-size:16px; }
 </style>
 </head>
 <body>
@@ -54,7 +76,18 @@
   </div>
   <div class="stick" id="stickL"><div class="knob"></div></div>
   <div class="stick" id="stickR"><div class="knob"></div></div>
-  <div id="hint">Слева — идти, справа — целиться и стрелять. На компьютере: WASD + мышь.</div>
+  <div id="chatUI">
+    <div id="chatPanel">
+      <div id="chatHead"><span>💬 Чат комнаты</span><button id="chatClose">✕</button></div>
+      <div id="chatMsgs"></div>
+      <div id="chatRow">
+        <input id="chatInput" maxlength="200" placeholder="Сообщение…" autocomplete="off">
+        <button id="chatSend">➤</button>
+      </div>
+    </div>
+    <button id="chatBtn">💬<span id="chatBadge">0</span></button>
+  </div>
+  <div id="hint">Слева — идти, справа — целиться и стрелять. На компьютере: WASD + мышь, Enter — чат.</div>
 </div>
 
 <script>
@@ -92,9 +125,11 @@ function connect(action) {
       history.replaceState(null, '', '?room=' + roomCode);
       $('join').style.display = 'none';
       $('game').style.display = 'block';
+      if (document.activeElement) document.activeElement.blur(); // чтобы WASD работал сразу
       resize();
     }
     if (msg.type === 'state') { latest = msg; renderPlayersList(); }
+    if (msg.type === 'chat') addChatMessage(msg);
   };
   ws.onclose = () => { if (!myId) $('error').textContent = 'Не удалось подключиться. Попробуй ещё раз.'; };
 }
@@ -111,6 +146,67 @@ async function copyText(text, btn) {
 $('copyCode').onclick = e => copyText(roomCode, e.target);
 $('copyLink').onclick = e => copyText(location.origin + location.pathname + '?room=' + roomCode, e.target);
 
+// --- чат комнаты ---
+let chatOpen = false, unread = 0;
+function fmtTime(t) {
+  const d = new Date(t || Date.now());
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function addChatMessage(msg) {
+  const box = $('chatMsgs');
+  const row = document.createElement('div');
+  row.className = 'msg' + (msg.system ? ' system' : '');
+  const time = document.createElement('span');
+  time.className = 'time';
+  time.textContent = fmtTime(msg.t) + ' · ';
+  row.appendChild(time);
+  if (!msg.system) {
+    const nick = document.createElement('span');
+    nick.className = 'nick';
+    nick.style.color = msg.color || '#fff';
+    nick.textContent = (msg.name || 'Котик') + ': ';
+    row.appendChild(nick);
+  }
+  row.appendChild(document.createTextNode(String(msg.text || ''))); // textContent — без XSS
+  box.appendChild(row);
+  while (box.children.length > 50) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+  if (!chatOpen && msg.id !== myId) {
+    unread++;
+    const badge = $('chatBadge');
+    badge.textContent = unread > 99 ? '99+' : unread;
+    badge.style.display = 'block';
+  }
+}
+function openChat() {
+  chatOpen = true; unread = 0;
+  $('chatBadge').style.display = 'none';
+  $('chatPanel').classList.add('open');
+  $('chatMsgs').scrollTop = $('chatMsgs').scrollHeight;
+  $('chatInput').focus();
+}
+function closeChat() {
+  chatOpen = false;
+  $('chatPanel').classList.remove('open');
+  $('chatInput').blur();
+}
+function sendChat() {
+  const inp = $('chatInput');
+  const text = inp.value.trim().slice(0, 200);
+  if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'chat', text }));
+  inp.value = '';
+  inp.focus();
+}
+$('chatBtn').onclick = () => chatOpen ? closeChat() : openChat();
+$('chatClose').onclick = closeChat;
+$('chatSend').onclick = sendChat;
+$('chatInput').addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.code === 'Enter') { e.preventDefault(); sendChat(); }
+  if (e.code === 'Escape') closeChat();
+});
+
 // --- ввод: два виртуальных джойстика (twin-stick) ---
 const sticks = {
   L: { el: $('stickL'), id: null, cx: 0, cy: 0 },
@@ -125,7 +221,7 @@ function stickVector(s, x, y) {
   return { x: dx / max, y: dy / max, mag: Math.min(1, len / max) };
 }
 addEventListener('pointerdown', e => {
-  if (!myId || e.target.closest('.panel')) return;
+  if (!myId || e.target.closest('.panel, #chatUI')) return;
   const s = e.clientX < innerWidth / 2 ? sticks.L : sticks.R;
   if (s.id !== null) return;
   s.id = e.pointerId; s.cx = e.clientX; s.cy = e.clientY;
@@ -155,18 +251,30 @@ addEventListener('pointerup', pointerEnd);
 addEventListener('pointercancel', pointerEnd);
 
 // --- клавиатура и мышь для компьютера ---
+// ВАЖНО: клавиши читаем по e.code (физическая клавиша), а не e.key:
+// на русской раскладке e.key для WASD даёт «ц/ф/ы/в», и движение не работало.
 const keys = {}, mouse = { x: 0, y: 0, down: false };
-addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
-addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
-addEventListener('mousedown', e => { if (myId && !e.target.closest('.panel')) mouse.down = true; });
+const isTyping = () => document.activeElement === $('chatInput');
+addEventListener('keydown', e => {
+  if (isTyping()) return; // печатаем в чате — игрок не двигается
+  if (myId && e.code === 'Enter') { e.preventDefault(); openChat(); return; }
+  keys[e.code] = true;
+  if (myId && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouse.down = false; });
+addEventListener('mousedown', e => { if (myId && !e.target.closest('.panel, #chatUI')) mouse.down = true; });
 addEventListener('mouseup', () => mouse.down = false);
 
 // шлём ввод 30 раз в секунду, как тик сервера
 setInterval(() => {
   if (!ws || ws.readyState !== WebSocket.OPEN || !myId) return;
   if (sticks.L.id === null) {
-    input.mx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
-    input.my = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+    if (isTyping()) { input.mx = 0; input.my = 0; }
+    else {
+      input.mx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+      input.my = (keys.KeyS || keys.ArrowDown ? 1 : 0) - (keys.KeyW || keys.ArrowUp ? 1 : 0);
+    }
   }
   if (sticks.R.id === null) {
     const me = latest.players.find(p => p.id === myId);
@@ -174,7 +282,7 @@ setInterval(() => {
       const s = viewScale(), ox = viewOffsetX(), oy = viewOffsetY();
       input.aim = Math.atan2((mouse.y - oy) / s - me.y, (mouse.x - ox) / s - me.x);
     }
-    input.firing = mouse.down || !!keys[' '];
+    input.firing = mouse.down || (!isTyping() && !!keys.Space);
   }
   ws.send(JSON.stringify({ type: 'input', mx: input.mx, my: input.my, aim: input.aim, firing: input.firing }));
 }, 1000 / 30);

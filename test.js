@@ -15,12 +15,13 @@ function check(name, ok, extra = '') {
 
 function client() {
   const ws = new WebSocket(URL);
-  const c = { ws, joined: null, error: null, state: null };
+  const c = { ws, joined: null, error: null, state: null, chats: [] };
   ws.on('message', raw => {
     const msg = JSON.parse(raw);
     if (msg.type === 'joined') c.joined = msg;
     if (msg.type === 'error') c.error = msg.message;
     if (msg.type === 'state') c.state = msg;
+    if (msg.type === 'chat') c.chats.push(msg);
   });
   c.open = new Promise(r => ws.on('open', r));
   c.send = obj => ws.send(JSON.stringify(obj));
@@ -96,12 +97,52 @@ async function waitFor(fn, timeout = 4000) {
     check('мусорные сообщения игнорируются, телепорт не работает',
       still.x === after.x || Math.abs(still.x - after.x) < 30, `x=${still.x}`);
 
-    // 7) отключение убирает игрока
+    // 7) чат: сообщение получают все в комнате, с ником, цветом и временем
+    const other = client(); await other.open;
+    other.send({ type: 'create', name: 'Чужой' });
+    await waitFor(() => other.joined);
+    host.send({ type: 'chat', text: 'Привет, котики!' });
+    const gotChat = await waitFor(() =>
+      guests[0].chats.some(m => !m.system && m.text === 'Привет, котики!'));
+    const chatMsg = guests[0].chats.find(m => m.text === 'Привет, котики!');
+    check('чат: сообщение пришло другому игроку с ником, цветом и временем',
+      gotChat && chatMsg.name === 'Хост' && !!chatMsg.color && typeof chatMsg.t === 'number',
+      chatMsg && `${chatMsg.name} ${chatMsg.color} t=${chatMsg.t}`);
+    await sleep(200);
+    check('чат: чужая комната сообщение не получила',
+      !other.chats.some(m => m.text === 'Привет, котики!'));
+
+    // 8) чат: длинное сообщение обрезается до 200 символов
+    await sleep(550); // анти-спам лимит 500 мс
+    host.send({ type: 'chat', text: 'я'.repeat(300) });
+    check('чат: сообщение длиннее 200 символов обрезано',
+      await waitFor(() => guests[0].chats.some(m => m.text.length === 200)));
+
+    // 9) чат: спам режется (из пачки проходит только первое)
+    await sleep(550);
+    for (let i = 0; i < 5; i++) host.send({ type: 'chat', text: 'burst' + i });
+    await sleep(350);
+    const bursts = guests[0].chats.filter(m => /^burst\d$/.test(m.text));
+    check('чат: анти-спам пропускает 1 сообщение из пачки', bursts.length === 1,
+      `прошло: ${bursts.length}`);
+
+    // 10) чат: пустое сообщение игнорируется, системные о входе есть
+    await sleep(550);
+    const chatsBefore = guests[0].chats.length;
+    host.send({ type: 'chat', text: '   ' });
+    await sleep(250);
+    check('чат: пустое сообщение не рассылается', guests[0].chats.length === chatsBefore);
+    check('чат: есть системное сообщение о входе игрока',
+      host.chats.some(m => m.system && /теперь в игре/.test(m.text)));
+
+    // 11) отключение убирает игрока + системное сообщение о выходе
     guests[3].ws.close();
     check('отключение убирает игрока из комнаты',
       await waitFor(() => host.state.players.length === 4), String(host.state.players.length));
+    check('чат: есть системное сообщение о выходе игрока',
+      await waitFor(() => host.chats.some(m => m.system && /больше не в игре/.test(m.text))));
 
-    for (const c of [host, ...guests]) { try { c.ws.close(); } catch {} }
+    for (const c of [host, other, ...guests]) { try { c.ws.close(); } catch {} }
   } finally {
     server.kill();
   }
