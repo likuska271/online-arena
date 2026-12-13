@@ -808,6 +808,13 @@ function handleMessage(msg) {
     $('btnCreate').disabled = false; $('btnJoin').disabled = false;
     try { history.replaceState(null,'','?room=' + encodeURIComponent(roomCode)); } catch (e) {}
     enterGameUI();
+    // История чата с сервера: перезаход/обновление страницы её не стирает,
+    // новый игрок видит переписку комнаты. Серверная копия — главная,
+    // поэтому заменяем локальную целиком, без дублей при переподключении.
+    if (Array.isArray(msg.chatHistory)) {
+      chatHistory = msg.chatHistory.slice(-100);
+      unread = 0; renderChatMessages(); updateChatBadge();
+    }
     if (!wasRejoin) addChatMessage({system:true, text:STR.ru.inRoom(roomCode), textEn:STR.en.inRoom(roomCode), time:Date.now()});
     resetRunVisuals(true);
     lastSentInput = ''; sendInput(true);
@@ -909,14 +916,15 @@ function formatChatTime(time) {
 let chatHistory = [];
 function addChatMessage(msg) {
   chatHistory.push(msg);
-  if (chatHistory.length > 120) chatHistory.shift();
+  if (chatHistory.length > 100) chatHistory.shift();
   renderChatMessage(msg);
 }
 function renderChatMessages() {
   $('chatMsgs').innerHTML = '';
-  for (const msg of chatHistory) renderChatMessage(msg);
+  // Перерисовка истории (вход, смена языка) непрочитанные не накручивает
+  for (const msg of chatHistory) renderChatMessage(msg, false);
 }
-function renderChatMessage(msg) {
+function renderChatMessage(msg, countUnread) {
   const box = $('chatMsgs');
   const row = document.createElement('div'); row.className = 'msg';
   const time = document.createElement('span'); time.className = 'time';
@@ -934,9 +942,9 @@ function renderChatMessage(msg) {
     row.appendChild(nick); row.appendChild(text);
   }
   box.appendChild(row);
-  while (box.children.length > 120) box.removeChild(box.firstChild);
+  while (box.children.length > 100) box.removeChild(box.firstChild);
   box.scrollTop = box.scrollHeight;
-  if (!chatOpen && inRoom && !msg.system && String(msg.name||'') !== myName) {
+  if (countUnread !== false && !chatOpen && inRoom && !msg.system && String(msg.name||'') !== myName) {
     unread++; updateChatBadge();
   }
 }

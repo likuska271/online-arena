@@ -28,6 +28,9 @@ const LANDING_GRACE_MS = 180;
 // Финал: у всех кончились жизни — показываем победителя и итоги, затем
 // весь счёт и рекорды сбрасываются и начинается новая игра.
 const GAME_OVER_MS = 7000;
+// История чата комнаты хранится на сервере, пока комната открыта:
+// перезаход/обновление страницы историю не стирает, новый игрок её видит.
+const CHAT_HISTORY_LIMIT = 100;
 
 // --- Константы исходной игры ---
 const PIXELS_PER_METER = 12;
@@ -171,7 +174,8 @@ function createRoom(isPublic) {
     code: makeCode(), public: isPublic, players: new Map(),
     meats: [], rings: [], bombs: [], trees: [],
     lastSpawnX: 400, lastTreeX: 1200, nextObjId: 1,
-    tick: 0, events: [], gameOver: false, winner: null, gameOverAt: 0
+    tick: 0, events: [], gameOver: false, winner: null, gameOverAt: 0,
+    chatHistory: [] // последние CHAT_HISTORY_LIMIT сообщений комнаты
   };
   resetWorld(room);
   rooms.set(room.code, room);
@@ -238,9 +242,17 @@ function pushEvent(room, kind, p, x, y, text, textEn, code, params) {
   room.events.push({ kind, code: code || kind, params: params || {}, playerId: p.id, x: r1(x), y: r1(y), text, textEn: textEn || text });
 }
 
+function pushChat(room, msg) {
+  room.chatHistory.push(msg);
+  if (room.chatHistory.length > CHAT_HISTORY_LIMIT) {
+    room.chatHistory.splice(0, room.chatHistory.length - CHAT_HISTORY_LIMIT);
+  }
+  for (const p of room.players.values()) send(p.ws, msg);
+}
+
 function systemChat(room, text, textEn) {
   const msg = { type: 'chat', name: 'Система', nameEn: 'System', text, textEn: textEn || text, time: Date.now(), system: true };
-  for (const p of room.players.values()) send(p.ws, msg);
+  pushChat(room, msg);
 }
 
 // Все жизни кончились: победитель по очкам, при равенстве — по рекорду
@@ -856,7 +868,12 @@ function joinRoom(ws, room, name, skin) {
   room.players.set(player.id, player);
   ws.room = room;
   ws.player = player;
-  send(ws, { type: 'joined', code: room.code, you: player.id, public: room.public });
+  // Историю чата отдаём до системного «вошёл в комнату», чтобы клиент
+  // сначала восстановил переписку, а сообщение о входе пришло следом.
+  send(ws, {
+    type: 'joined', code: room.code, you: player.id, public: room.public,
+    chatHistory: room.chatHistory.slice()
+  });
   systemChat(room, `🐉 ${player.name} вошёл в комнату`, `🐉 ${player.name} joined the room`);
   broadcastLobby();
 }
@@ -986,7 +1003,7 @@ wss.on('connection', (ws) => {
         if (now - p.lastChatAt < 500) break; // анти-спам: 1 сообщение / 500 мс
         p.lastChatAt = now;
         const out = { type: 'chat', name: p.name, text, time: now, system: false };
-        for (const pl of room.players.values()) send(pl.ws, out);
+        pushChat(room, out);
         break;
       }
       case 'newGame': {
