@@ -195,6 +195,43 @@ function drawSprite(name, x, y, w, h) {
   return true;
 }
 
+// кэш паттернов текстур: одна заливка вместо сотен drawImage тайлами каждый кадр
+const patternCache = new Map();
+function texPattern(name, size) {
+  if (!imgReady(name)) return null;
+  const key = name + ':' + size;
+  if (patternCache.has(key)) return patternCache.get(key);
+  let pat = null;
+  try {
+    pat = ctx.createPattern(IMG[name], 'repeat');
+    if (pat && pat.setTransform && typeof DOMMatrix !== 'undefined')
+      pat.setTransform(new DOMMatrix().scale(size / IMG[name].naturalWidth));
+  } catch (e) { pat = null; }
+  patternCache.set(key, pat);
+  return pat;
+}
+// кэш мягкого свечения: готовая картинка градиента вместо createRadialGradient каждый кадр
+const glowCache = new Map();
+function glowSprite(key, stops) {
+  if (glowCache.has(key)) return glowCache.get(key);
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(128, 128, 2, 128, 128, 128);
+  for (const [o, col] of stops) grad.addColorStop(o, col);
+  g.fillStyle = grad; g.fillRect(0, 0, 256, 256);
+  glowCache.set(key, c);
+  return c;
+}
+function drawGlow(key, stops, x, y, r, alpha = 1, scaleY = 1) {
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.drawImage(glowSprite(key, stops), x - r, y - r * scaleY, r * 2, r * 2 * scaleY);
+  ctx.restore();
+}
+// видимая область в изометрических координатах: рисуем только её, а не всю карту
+const VIEW = { x0: -1e9, x1: 1e9, y0: -1e9, y1: 1e9 };
+const inView = (x0, y0, x1, y1, pad = 0) =>
+  x1 >= VIEW.x0 - pad && x0 <= VIEW.x1 + pad && y1 >= VIEW.y0 - pad && y0 <= VIEW.y1 + pad;
+
 // Проекция как в Ultima Online: косоугольная военная (military projection),
 // ромб-тайл почти квадратный, оси под 45°, вертикаль НЕ сжата 2:1.
 const ISO_X = 0.60, ISO_Y = 0.60;
@@ -260,6 +297,17 @@ function ensureSocket() {
     }
     if (msg.type === 'state') {
       latest = msg; renderPlayersList();
+      // буфер снапшотов для плавной интерполяции чужих магов между тиками 30 Гц
+      const recvT = performance.now();
+      for (const p of msg.players) {
+        let d = shown.get(p.id);
+        if (!d) { d = { x: p.x, y: p.y, z: p.z || 0, phase: Math.random() * 6, buf: [] }; shown.set(p.id, d); }
+        if (p.id !== myId) {
+          d.buf = d.buf || [];
+          d.buf.push({ t: recvT, x: p.x, y: p.y, z: p.z || 0, aim: p.aim });
+          while (d.buf.length > 2 && d.buf[1].t < recvT - 250) d.buf.shift();
+        }
+      }
       for (const e of msg.events || []) spawnEventParticles(e);
     }
     if (msg.type === 'chat') addChatMessage(msg);
@@ -504,9 +552,8 @@ addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouse.do
 addEventListener('mousedown', e => { if (myId && !e.target.closest('.panel, #chatUI, #spells, #jumpBtn')) mouse.down = true; });
 addEventListener('mouseup', () => mouse.down = false);
 
-// шлём ввод 30 раз в секунду
-setInterval(() => {
-  if (!ws || ws.readyState !== WebSocket.OPEN || !myId) return;
+// ввод обновляем каждый кадр (для предсказания), а шлём серверу 30 раз в секунду
+function refreshInput() {
   if (sticks.L.id === null) {
     if (isTyping()) { input.mx = 0; input.my = 0; }
     else {
@@ -530,12 +577,34 @@ setInterval(() => {
   } else if (btnFiring) {
     input.firing = true;
   }
+}
+setInterval(() => {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !myId) return;
+  refreshInput();
   ws.send(JSON.stringify({ type: 'input', mx: input.mx, my: input.my, aim: input.aim, firing: input.firing }));
 }, 1000 / 30);
 
+// --- предсказание своего мага: клиент двигает сразу, сервер авторитетный ---
+const PREDICT_SPEED = 245, PREDICT_R = 18; // те же числа, что на сервере
+function predictStep(d, mx, my, dt) {
+  const obs = (MAP.walls || []).concat((latest.earthWalls || []).map(w =>
+    ({ x: w.x - 28, y: w.y - 28, w: 56, h: 56 })));
+  const hits = (x, y) => obs.some(r => {
+    const cx = Math.max(r.x, Math.min(x, r.x + r.w));
+    const cy = Math.max(r.y, Math.min(y, r.y + r.h));
+    return Math.hypot(x - cx, y - cy) < PREDICT_R;
+  }) || (MAP.pond && Math.hypot((x - MAP.pond.x) / (MAP.pond.rx + PREDICT_R),
+                                (y - MAP.pond.y) / (MAP.pond.ry + PREDICT_R)) < 1);
+  const nx = Math.max(PREDICT_R, Math.min(MAP.w - PREDICT_R, d.x + mx * PREDICT_SPEED * dt));
+  if (!hits(nx, d.y)) d.x = nx;
+  const ny = Math.max(PREDICT_R, Math.min(MAP.h - PREDICT_R, d.y + my * PREDICT_SPEED * dt));
+  if (!hits(d.x, ny)) d.y = ny;
+}
+
 // --- отрисовка: военная проекция, ламповый свет, маги в капюшонах ---
 const cv = $('cv'), ctx = cv.getContext('2d');
-function resize() { cv.width = innerWidth * devicePixelRatio; cv.height = innerHeight * devicePixelRatio; }
+const renderDpr = () => Math.min(devicePixelRatio || 1, 1.5); // телефон с DPR 3 рисовал в 4 раза больше пикселей
+function resize() { cv.width = innerWidth * renderDpr(); cv.height = innerHeight * renderDpr(); }
 addEventListener('resize', resize); resize();
 const viewScale = () => Math.max(0.42, Math.min(1.0, Math.min(innerWidth / 980, innerHeight / 820)));
 let cam = { x: isoX(1300, 1080), y: isoY(1300, 1080) };
@@ -581,6 +650,7 @@ function drawParticles(groundLayer) {
     if (!!pt.ground !== groundLayer) continue;
     const a = Math.max(0, pt.life / pt.maxLife);
     const px = isoX(pt.x, pt.y), py = isoY(pt.x, pt.y) - pt.z;
+    if (!inView(px - 30, py - 30, px + 30, py + 30)) continue;
     if (groundLayer) { // мягкая дымка пыли по земле, широкая и полупрозрачная
       ctx.globalAlpha = a * 0.42;
       ctx.fillStyle = pt.color;
@@ -618,7 +688,14 @@ function spawnEventParticles(e) {
   }
 }
 
+let playersListSig = '';
 function renderPlayersList() {
+  // не перестраиваем DOM 30 раз в секунду: только когда что-то изменилось
+  const meNow = latest.players.find(p => p.id === myId);
+  const sig = latest.players.map(p => p.id + ':' + p.name + ':' + p.kills + ':' + p.color).join('|') +
+    '#' + (meNow && meNow.nearPond ? 1 : 0);
+  if (sig === playersListSig) return;
+  playersListSig = sig;
   const box = $('players');
   box.textContent = '';
   for (const p of latest.players.slice().sort((a, b) => b.kills - a.kills)) {
@@ -637,15 +714,25 @@ function renderPlayersList() {
 }
 
 // кнопки стихий: затемнение КД и нехватка маны
-const spellBtnEls = { fire: $('spellFire'), earth: $('spellEarth'), air: $('spellAir'), water: $('spellWater') };
+const spellBtnEls = {};
+for (const name of ['fire', 'earth', 'air', 'water']) {
+  const el = $('spell' + name[0].toUpperCase() + name.slice(1));
+  spellBtnEls[name] = { el, overlay: el.querySelector('.cdOverlay'), text: el.querySelector('.cdText'), last: '' };
+}
 function updateSpellButtons(me) {
   for (const name of Object.keys(spellBtnEls)) {
-    const el = spellBtnEls[name];
+    const b = spellBtnEls[name];
     const cd = me && me.cd ? me.cd[name] : 0;
     const total = SPELLS[name] ? SPELLS[name].cd : 1;
-    el.querySelector('.cdOverlay').style.height = (cd > 0 ? Math.min(100, cd / total * 100) : 0) + '%';
-    el.querySelector('.cdText').textContent = cd > 0 ? (cd / 1000).toFixed(cd < 1000 ? 1 : 0) : '';
-    el.classList.toggle('noMana', !!me && me.mana < (SPELLS[name] ? SPELLS[name].mana : 0));
+    const h = cd > 0 ? Math.round(Math.min(100, cd / total * 100)) : 0;
+    const txt = cd > 0 ? (cd / 1000).toFixed(cd < 1000 ? 1 : 0) : '';
+    const noMana = !!me && me.mana < (SPELLS[name] ? SPELLS[name].mana : 0);
+    const sig = h + '|' + txt + '|' + noMana;
+    if (sig === b.last) continue;
+    b.last = sig;
+    b.overlay.style.height = h + '%';
+    b.text.textContent = txt;
+    b.el.classList.toggle('noMana', noMana);
   }
 }
 
@@ -664,14 +751,12 @@ function fillFace(pts, texName, fallback, shadeAmt) {
   ctx.beginPath();
   pts.forEach(([px, py], i) => i ? ctx.lineTo(px, py) : ctx.moveTo(px, py));
   ctx.closePath();
-  if (texName && imgReady(texName)) {
-    ctx.save(); ctx.clip();
+  const pat = texName ? texPattern(texName, 150) : null;
+  if (pat) {
     const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const S = 150;
-    for (let ty = Math.floor(y0 / S) * S; ty < y1; ty += S)
-      for (let tx = Math.floor(x0 / S) * S; tx < x1; tx += S)
-        ctx.drawImage(IMG[texName], tx, ty, S, S);
+    ctx.save(); ctx.clip();
+    ctx.fillStyle = pat; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
     if (shadeAmt) { ctx.fillStyle = `rgba(30,16,40,${shadeAmt})`; ctx.fillRect(x0, y0, x1-x0, y1-y0); }
     ctx.restore();
     ctx.beginPath();
@@ -740,8 +825,9 @@ function drawTorch(x, y, t) {
 // маг в капюшоне: покадровый пиксельный спрайт, 4 направления x 4 кадра ходьбы
 function drawMage(p, d, t) {
   const sx = isoX(d.x, d.y), sy = isoY(d.x, d.y);
-  let fx = (Math.cos(p.aim) - Math.sin(p.aim)) * ISO_X;
-  let fy = (Math.cos(p.aim) + Math.sin(p.aim)) * ISO_Y;
+  const aim = (d.aim !== undefined ? d.aim : p.aim);
+  let fx = (Math.cos(aim) - Math.sin(aim)) * ISO_X;
+  let fy = (Math.cos(aim) + Math.sin(aim)) * ISO_Y;
   const fl = Math.hypot(fx, fy) || 1; fx /= fl; fy /= fl;
   // прыжок: тело поднимается по дуге сервера, тень остаётся на земле
   const z = d.z || 0;
@@ -767,7 +853,7 @@ function drawMage(p, d, t) {
       srcRow = 5 + row;
     } else if (d.landT0 && nowMs - d.landT0 < 150) {
       frame = 0; srcRow = 5 + row; // присед при приземлении
-    } else if (p.moving) {
+    } else if (d.moving) {
       frame = Math.floor(d.phase / (Math.PI/2)) % 4; srcRow = row;
     } else {
       frame = row; srcRow = 4;
@@ -825,7 +911,7 @@ function drawMage(p, d, t) {
  // чтобы маг не терялся за стеной
 function drawNameplate(p, d, t) {
   const sx = isoX(d.x, d.y), sy = isoY(d.x, d.y);
-  const bob = p.moving && !(d.z > 2) ? Math.abs(Math.sin(d.phase)) * 4 : 0;
+  const bob = d.moving && !(d.z > 2) ? Math.abs(Math.sin(d.phase)) * 4 : 0;
   const baseY = sy - bob - (d.z || 0);
   ctx.font = 'bold 14px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = 'rgba(0,0,0,.65)';
@@ -954,61 +1040,110 @@ function draw(nowMs) {
   const t = nowMs / 1000;
   const dt = Math.min(0.05, (nowMs - lastFrame) / 1000); lastFrame = nowMs;
   updateParticles(dt);
-  const scale = viewScale() * devicePixelRatio;
+  const scale = viewScale() * renderDpr();
 
-  // сглаженные позиции и камера за своим магом
+  // позиции: свой маг — предсказание по вводу + мягкая коррекция к серверу,
+  // чужие — интерполяция между снапшотами 30 Гц с задержкой 100 мс.
+  // Раньше свой маг ехал за снапшотами экспонентой и дёргался при ходьбе.
+  refreshInput();
   const aliveIds = new Set();
   let me = null, meShown = null;
   for (const p of latest.players) {
     aliveIds.add(p.id);
     let d = shown.get(p.id);
-    if (!d) { d = { x: p.x, y: p.y, z: p.z || 0, phase: Math.random() * 6 }; shown.set(p.id, d); }
-    const k = p.id === myId ? 0.45 : 0.28;
-    d.x += (p.x - d.x) * k; d.y += (p.y - d.y) * k;
-    d.z += ((p.z || 0) - d.z) * 0.55; // плавная дуга прыжка между снапшотами
-    // фаза анимации прыжка: сервер шлёт jumping и z, время считаем на клиенте
+    if (!d) { d = { x: p.x, y: p.y, z: p.z || 0, phase: Math.random() * 6, buf: [] }; shown.set(p.id, d); }
+    const prevX = d.x, prevY = d.y;
+    if (p.id === myId) {
+      me = p; meShown = d;
+      if (!p.alive) { d.x = p.x; d.y = p.y; }
+      else {
+        predictStep(d, input.mx, input.my, dt); // сразу, без ожидания сервера
+        const ex = p.x - d.x, ey = p.y - d.y, err = Math.hypot(ex, ey);
+        if (err > 140) { d.x = p.x; d.y = p.y; } // респаун/телепорт сервера
+        else if (err > 30) { // мягко подтягиваем только лишнее расхождение, без резины
+          const pull = (1 - Math.exp(-dt * 5)) * (err - 30) / err;
+          d.x += ex * pull; d.y += ey * pull;
+        }
+      }
+      d.moving = p.alive && Math.hypot(input.mx, input.my) > 0.1;
+      d.aim = input.aim;
+    } else {
+      const rt = nowMs - 100; // рендерим чужих чуть в прошлом, между двумя снапшотами
+      const buf = d.buf || [];
+      if (buf.length >= 2) {
+        let a = buf[0], b = buf[buf.length - 1];
+        for (let i = 0; i < buf.length - 1; i++)
+          if (buf[i].t <= rt && rt <= buf[i + 1].t) { a = buf[i]; b = buf[i + 1]; break; }
+        const span = Math.max(1, b.t - a.t);
+        const f = Math.max(0, Math.min(1, (rt - a.t) / span));
+        d.x = a.x + (b.x - a.x) * f;
+        d.y = a.y + (b.y - a.y) * f;
+        d.z = a.z + (b.z - a.z) * f;
+        let da = b.aim - a.aim;
+        while (da > Math.PI) da -= Math.PI * 2;
+        while (da < -Math.PI) da += Math.PI * 2;
+        d.aim = a.aim + da * f;
+      } else if (buf.length === 1) { d.x = buf[0].x; d.y = buf[0].y; d.z = buf[0].z; d.aim = buf[0].aim; }
+      d.moving = p.moving;
+    }
+    if (p.id === myId) d.z += ((p.z || 0) - d.z) * (1 - Math.exp(-dt * 48));
     if (p.jumping && !d.wasJumping) { d.jumpT0 = nowMs; d.landT0 = 0; }
     if (!p.jumping && d.wasJumping) d.landT0 = nowMs;
     d.wasJumping = !!p.jumping;
-    if (p.moving && p.alive) d.phase += dt * 11;
-    if (p.id === myId) { me = p; meShown = d; }
+    // фаза ходьбы от фактически пройденного расстояния: ноги не скользят и не дёргаются
+    const movedDist = Math.hypot(d.x - prevX, d.y - prevY);
+    if (p.alive && movedDist > 0.01) d.phase += movedDist * 0.045;
+    d.moving = d.moving && movedDist > dt * 12;
   }
   for (const id of shown.keys()) if (!aliveIds.has(id)) shown.delete(id);
-  if (meShown) {
-    cam.x += (isoX(meShown.x, meShown.y) - cam.x) * 0.12;
-    cam.y += (isoY(meShown.x, meShown.y) - cam.y) * 0.12;
+  if (meShown) { // камера плавно за предсказанной позицией
+    const ck = 1 - Math.exp(-dt * 10);
+    cam.x += (isoX(meShown.x, meShown.y) - cam.x) * ck;
+    cam.y += (isoY(meShown.x, meShown.y) - cam.y) * ck;
   }
   updateSpellButtons(me);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  // тёплый тёмный фон вокруг карты
-  const bg = ctx.createRadialGradient(cv.width/2, cv.height/2, 60, cv.width/2, cv.height/2, Math.max(cv.width, cv.height) * 0.75);
-  bg.addColorStop(0, '#4a2f22'); bg.addColorStop(1, '#1d1226');
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, cv.width, cv.height);
+  // тёплый тёмный фон вокруг карты (градиент кэшируется по размеру экрана)
+  if (draw._bgKey !== cv.width + 'x' + cv.height) {
+    draw._bgKey = cv.width + 'x' + cv.height;
+    const bg = ctx.createRadialGradient(cv.width/2, cv.height/2, 60, cv.width/2, cv.height/2, Math.max(cv.width, cv.height) * 0.75);
+    bg.addColorStop(0, '#4a2f22'); bg.addColorStop(1, '#1d1226');
+    draw._bg = bg;
+    const vg = ctx.createRadialGradient(cv.width/2, cv.height/2, Math.min(cv.width, cv.height) * 0.42,
+                                        cv.width/2, cv.height/2, Math.max(cv.width, cv.height) * 0.78);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(24,10,26,.55)');
+    draw._vg = vg;
+  }
+  ctx.fillStyle = draw._bg; ctx.fillRect(0, 0, cv.width, cv.height);
+  VIEW.x0 = cam.x - cv.width / 2 / scale; VIEW.x1 = cam.x + cv.width / 2 / scale;
+  VIEW.y0 = cam.y - cv.height / 2 / scale; VIEW.y1 = cam.y + cv.height / 2 / scale;
   ctx.translate(cv.width / 2, cv.height / 2);
   ctx.scale(scale, scale);
   ctx.translate(-cam.x, -cam.y);
 
   // --- пол: сгенерированные текстуры по зонам карты ---
   const fillZone = (x, y, w, h, tex, fallback) => {
+    const pts = [[x,y],[x+w,y],[x+w,y+h],[x,y+h]].map(([px,py]) => [isoX(px,py), isoY(px,py)]);
+    const xs = pts.map(q=>q[0]), ys = pts.map(q=>q[1]);
+    const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+    if (!inView(x0, y0, x1, y1)) return; // зона вне экрана при движении камеры не рисуется
     diamond(x, y, w, h);
-    if (tex && imgReady(tex)) {
+    const pat = tex ? texPattern(tex, 230) : null;
+    if (pat) {
       ctx.save(); ctx.clip();
-      const pts = [[x,y],[x+w,y],[x+w,y+h],[x,y+h]].map(([px,py]) => [isoX(px,py), isoY(px,py)]);
-      const xs = pts.map(q=>q[0]), ys = pts.map(q=>q[1]);
-      const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
-      const S = 230;
       ctx.imageSmoothingEnabled = false;
-      for (let ty = Math.floor(y0/S)*S; ty < y1; ty += S)
-        for (let tx = Math.floor(x0/S)*S; tx < x1; tx += S)
-          ctx.drawImage(IMG[tex], tx, ty, S, S);
+      ctx.fillStyle = pat;
+      ctx.fillRect(Math.max(x0, VIEW.x0), Math.max(y0, VIEW.y0),
+                   Math.min(x1, VIEW.x1) - Math.max(x0, VIEW.x0),
+                   Math.min(y1, VIEW.y1) - Math.max(y0, VIEW.y0));
       ctx.imageSmoothingEnabled = true;
       ctx.restore();
     } else { ctx.fillStyle = fallback; ctx.fill(); }
   };
   for (const z of MAP.zones || []) fillZone(z.x, z.y, z.w, z.h, z.kind, '#6d7a4a');
   // пруд: текстура воды в эллипсе + берег + мягкие блики
-  if (MAP.pond) {
+  if (MAP.pond && inView(isoX(MAP.pond.x, MAP.pond.y) - 560, isoY(MAP.pond.x, MAP.pond.y) - 460, isoX(MAP.pond.x, MAP.pond.y) + 560, isoY(MAP.pond.x, MAP.pond.y) + 460)) {
     const pond = MAP.pond;
     const pondPath = (scale=1) => {
       ctx.beginPath();
@@ -1026,10 +1161,8 @@ function draw(nowMs) {
     if (imgReady('water')) {
       ctx.save(); ctx.clip();
       const cx = isoX(pond.x, pond.y), cy = isoY(pond.x, pond.y);
-      const S = 260;
-      for (let ty = cy - 420; ty < cy + 420; ty += S)
-        for (let tx = cx - 520; tx < cx + 520; tx += S)
-          ctx.drawImage(IMG.water, tx, ty, S, S);
+      const pat = texPattern('water', 260);
+      if (pat) { ctx.fillStyle = pat; ctx.fillRect(cx - 520, cy - 420, 1040, 840); }
       // мягкие блики поверх пиксельной воды
       ctx.globalCompositeOperation = 'lighter';
       for (let i = 0; i < 7; i++) {
@@ -1082,6 +1215,7 @@ function draw(nowMs) {
   const spriteDrawable = (kind, x, y, key, tall=true) => {
     const [w, h] = SPRITE_SIZE[kind] || [100, 140];
     const sx = isoX(x, y), sy = isoY(x, y);
+    if (!inView(sx - w/2, sy - h, sx + w/2, sy, 60)) return;
     drawables.push({ depth: x + y, key, tall,
       bbox: { x0: sx - w/2, x1: sx + w/2, y0: sy - h, y1: sy },
       draw: () => {
@@ -1120,8 +1254,10 @@ function draw(nowMs) {
                        : { x: w.x + a, y: w.y, w: b - a, h: w.h };
       const faces = alongY ? { south: i === n - 1, east: true }
                            : { south: true, east: i === n - 1 };
+      const segBox = rectBBox(c.x - 3, c.y - 3, c.w + 6, c.h + 6, height + 14);
+      if (!inView(segBox.x0, segBox.y0, segBox.x1, segBox.y1, 40)) continue;
       drawables.push({ depth: c.x + c.w + c.y + c.h, key: 'wall' + wi + '_' + i, tall: true,
-        bbox: rectBBox(c.x - 3, c.y - 3, c.w + 6, c.h + 6, height + 14),
+        bbox: segBox,
         poly: rectPoly(c.x - 3, c.y - 3, c.w + 6, c.h + 6, height + 14),
         draw: () => {
           drawBox(c.x, c.y, c.w, c.h, height, '#cbb49a', '#8a6a52', '#a07a5e', faces, w.kind);
@@ -1158,7 +1294,7 @@ function draw(nowMs) {
   }
   (MAP.decor || []).forEach((d, i) => {
     spriteDrawable(d.kind, d.x, d.y, 'decor' + i, d.kind !== 'barrels');
-    if (d.kind === 'arch') drawables[drawables.length-1].fadeNear = 130;
+    if (d.kind === 'arch' && drawables.length && drawables[drawables.length-1].key === 'decor' + i) drawables[drawables.length-1].fadeNear = 130;
   });
   drawables.sort((a, b) => a.depth - b.depth);
 
@@ -1166,15 +1302,10 @@ function draw(nowMs) {
   for (const d of MAP.decor || []) {
     if (d.kind !== 'brazier' && d.kind !== 'lantern') continue;
     const sx = isoX(d.x, d.y), sy = isoY(d.x, d.y);
+    if (!inView(sx - 210, sy - 160, sx + 210, sy + 160)) continue;
     const flick = 0.88 + Math.sin(t * 11 + d.x * 0.7 + d.y) * 0.08;
-    ctx.save(); ctx.translate(sx, sy); ctx.scale(1, 0.72);
-    const g = ctx.createRadialGradient(0, 0, 4, 0, 0, 200 * flick);
-    g.addColorStop(0, 'rgba(255,186,92,.34)');
-    g.addColorStop(0.55, 'rgba(255,146,54,.13)');
-    g.addColorStop(1, 'rgba(255,120,40,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(0, 0, 200 * flick, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
+    drawGlow('warm', [[0,'rgba(255,186,92,.34)'],[0.55,'rgba(255,146,54,.13)'],[1,'rgba(255,120,40,0)']],
+             sx, sy, 200 * flick, 1, 0.72);
   }
 
   // пыль на земле (прыжок, приземление, земля) — ПОД персонажами и объектами
@@ -1241,14 +1372,10 @@ function draw(nowMs) {
 
   // --- экранные эффекты: тёплая виньетка ---
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const vg = ctx.createRadialGradient(cv.width/2, cv.height/2, Math.min(cv.width, cv.height) * 0.42,
-                                      cv.width/2, cv.height/2, Math.max(cv.width, cv.height) * 0.78);
-  vg.addColorStop(0, 'rgba(0,0,0,0)');
-  vg.addColorStop(1, 'rgba(24,10,26,.55)');
-  ctx.fillStyle = vg; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = draw._vg; ctx.fillRect(0, 0, cv.width, cv.height);
 
   if (me && !me.alive) {
-    ctx.font = `bold ${Math.round(26 * devicePixelRatio)}px system-ui`;
+    ctx.font = `bold ${Math.round(26 * renderDpr())}px system-ui`;
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(0,0,0,.6)';
     ctx.fillText(`Ты погибла. Возрождение через ${me.respawnIn}…`, cv.width/2 + 2, cv.height/2 + 2);
